@@ -74,4 +74,9 @@ public sealed record StreamingTelemetrySnapshot(
     double JitterMs = 0,
     long PacketsSent = 0,
     long PacketsReceived = 0,
-    long LastFrameSequenceId = 0);
+    long LastFrameSequenceId = 0,
+    WebRtcIceGatheringState IceGatheringState = WebRtcIceGatheringState.New,
+    WebRtcIceConnectionState IceConnectionState = WebRtcIceConnectionState.New,
+    string SelectedCandidatePairDetail = "unknown",
+    double ConnectionEstablishmentMs = 0,
+    bool IsTurnRelayActive = false);

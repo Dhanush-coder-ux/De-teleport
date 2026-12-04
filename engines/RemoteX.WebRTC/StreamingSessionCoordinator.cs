@@ -43,7 +43,7 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
     private IVideoEncoder? _encoder;
     private IVideoDecoder? _decoder;
     private AdaptiveBitrateController? _abr;
-    private LanSignalingSession? _signaling;
+    private ISignalingChannel? _signaling;
     private RemoteInputSessionValidator? _inputValidator;
 
     private Channel<ICapturedFrame>? _encodeQueue;
@@ -235,7 +235,7 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
 
     public async Task StartHostStreamingAsync(
         ConnectionSession approvedSession,
-        LanSignalingSession signaling,
+        ISignalingChannel signaling,
         MonitorDescriptor targetMonitor,
         PreferredResolution preferredResolution,
         PreferredFrameRate preferredFps,
@@ -329,7 +329,7 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
 
     public async Task StartViewerStreamingAsync(
         ConnectionSession approvedSession,
-        LanSignalingSession signaling,
+        ISignalingChannel signaling,
         IReadOnlyList<IceServerConfiguration> iceServers,
         CancellationToken cancellationToken = default,
         int maxClipboardTextBytes = 256 * 1024,
@@ -1323,7 +1323,7 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         }
     }
 
-    private void WireSignalingEvents(LanSignalingSession signaling, bool isHostOfferer)
+    private void WireSignalingEvents(ISignalingChannel signaling, bool isHostOfferer)
     {
         _peerTransport.LocalIceCandidateGenerated += async (_, candidate) =>
         {
@@ -1724,7 +1724,12 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                     JitterMs: stats.JitterMs,
                     PacketsSent: stats.PacketsSent,
                     PacketsReceived: stats.PacketsReceived,
-                    LastFrameSequenceId: Interlocked.Read(ref _frameSequenceId));
+                    LastFrameSequenceId: Interlocked.Read(ref _frameSequenceId),
+                    IceGatheringState: stats.IceGatheringState,
+                    IceConnectionState: stats.IceConnectionState,
+                    SelectedCandidatePairDetail: stats.SelectedCandidatePairDetail,
+                    ConnectionEstablishmentMs: stats.ConnectionEstablishmentMs,
+                    IsTurnRelayActive: stats.IsTurnRelayActive);
 
                 LatestTelemetry = snapshot;
                 TelemetryUpdated?.Invoke(this, snapshot);

@@ -16,6 +16,24 @@ public enum WebRtcConnectionState
     Closed = 5
 }
 
+public enum WebRtcIceGatheringState
+{
+    New = 0,
+    Gathering = 1,
+    Complete = 2
+}
+
+public enum WebRtcIceConnectionState
+{
+    New = 0,
+    Checking = 1,
+    Connected = 2,
+    Completed = 3,
+    Disconnected = 4,
+    Failed = 5,
+    Closed = 6
+}
+
 public sealed record IceCandidateInfo(
     string Candidate,
     string SdpMid,
@@ -24,7 +42,8 @@ public sealed record IceCandidateInfo(
 public sealed record IceServerConfiguration(
     IReadOnlyList<string> Urls,
     string? Username = null,
-    string? Credential = null);
+    string? Credential = null,
+    bool ForceRelayOnly = false);
 
 public sealed record WebRtcPeerStatistics(
     double RoundTripTimeMs,
@@ -37,7 +56,12 @@ public sealed record WebRtcPeerStatistics(
     long PacketsSent = 0,
     long PacketsReceived = 0,
     long FramesDropped = 0,
-    double JitterMs = 0);
+    double JitterMs = 0,
+    WebRtcIceGatheringState IceGatheringState = WebRtcIceGatheringState.New,
+    WebRtcIceConnectionState IceConnectionState = WebRtcIceConnectionState.New,
+    string SelectedCandidatePairDetail = "unknown",
+    double ConnectionEstablishmentMs = 0,
+    bool IsTurnRelayActive = false);
 
 public enum WebRtcDataChannelKind
 {
@@ -55,6 +79,8 @@ public interface IWebRtcPeerTransport : IAsyncDisposable
     string EngineName { get; }
     bool IsConnected { get; }
     WebRtcConnectionState ConnectionState { get; }
+    WebRtcIceGatheringState IceGatheringState { get; }
+    WebRtcIceConnectionState IceConnectionState { get; }
     bool IsControlChannelOpen { get; }
     bool IsFileChannelOpen { get; }
     bool IsAudioNegotiated { get; }
@@ -87,4 +113,24 @@ public interface IWebRtcPeerTransport : IAsyncDisposable
     Task<WebRtcPeerStatistics> GetStatisticsAsync(CancellationToken cancellationToken = default);
     long GetFileChannelBufferedAmount();
     Task WaitForFileChannelBelowWatermarkAsync(long maxBufferedBytes, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// Transport-agnostic WebRTC signaling session contract shared by TLS LAN direct signaling
+/// and centralized WebSocket backend signaling without altering streaming pipelines.
+/// </summary>
+public interface ISignalingChannel : IAsyncDisposable
+{
+    Guid SessionId { get; }
+
+    event EventHandler<string>? OfferSdpReceived;
+    event EventHandler<string>? AnswerSdpReceived;
+    event EventHandler<IceCandidateInfo>? IceCandidateReceived;
+    event EventHandler<string>? RemoteDisconnected;
+
+    void ReplayPendingSignals();
+    Task SendOfferAsync(string sdp, CancellationToken ct = default);
+    Task SendAnswerAsync(string sdp, CancellationToken ct = default);
+    Task SendIceCandidateAsync(IceCandidateInfo candidate, CancellationToken ct = default);
+    Task SendSessionEndAsync(string reason, CancellationToken ct = default);
 }

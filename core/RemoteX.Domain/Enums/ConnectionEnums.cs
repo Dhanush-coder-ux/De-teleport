@@ -68,3 +68,16 @@ public enum AppThemePreference
     Light = 0,
     Dark = 1
 }
+
+public enum SignalingConnectionMode
+{
+    LanDirect = 0,
+    CentralizedBackend = 1
+}
+
+public enum IceFallbackStrategy
+{
+    AutoDirectWithTurnFallback = 0,
+    LanDirectOnly = 1,
+    PreferTurnRelay = 2
+}

@@ -36,13 +36,26 @@
 - [x] Phase 5C: Default-off per-session authorized remote system audio streaming (`WASAPI` loopback + Opus 48 kHz RTP + local mute/volume)
 - [x] Phase 5D: Dynamic multi-monitor switching (`MonitorSync` / `SelectMonitor` / `RequestMonitorSync`, hot-plug refresh, loop-free UI sync, mixed-resolution encoder reconfiguration)
 
-## Milestone 6: Backend & Relay Infrastructure
-- [ ] FastAPI signaling server, PostgreSQL + Alembic, Redis presence, `coturn` STUN/TURN deployment
+## Milestone 6: Backend & Centralized Signaling — **Completed (LAN + Control Plane)**
+- [x] Modular Python/FastAPI backend (`backend/app/`) with Uvicorn, Pydantic v2, structured JSON logging with secret redaction, and OpenAPI docs (`/docs`)
+- [x] PostgreSQL 16 + SQLAlchemy 2.0 + Alembic migrations (`users`, `refresh_tokens`, `devices`, `sessions`)
+- [x] Argon2id password/device-secret hashing, short-lived JWT access/device tokens, refresh-token rotation with replay-family revocation, rate limiting
+- [x] Redis 7 TTL-bounded live device presence, heartbeat tracking, WS connection registry, replay protection, and ephemeral session coordination state
+- [x] Authenticated centralized WebSocket signaling (`/api/v1/signaling/ws`) enforcing host consent, participant checks, message limits, and disconnect cleanup (DTLS-SRTP P2P media untouched)
+- [x] Docker Compose stack (`postgres`, `redis`, `backend`) with healthchecks, non-exposed DB/Redis ports, and persistent volumes
+- [x] .NET backend client (`RemoteX.Backend`) + `ISignalingChannel` abstraction integrated into `RemoteX.Desktop` (Dual mode: `LanDirect` default & `CentralizedBackend`)
 
-## Milestone 7: Cross-Platform Native Parity
+## Milestone 7: NAT Traversal, Secure TURN Relay & Scalable Signaling — **Completed (Docker/Control Plane Verified; Public WAN Physical Test Pending)**
+- [x] Pinned `coturn/coturn:4.6.3-alpine` STUN/TURN service in `docker-compose.yml` (`3478/udp+tcp`, optional `5349/tcp` TURNS, configurable UDP relay range, SSRF peer blocks)
+- [x] Time-limited HMAC-SHA1 TURN REST credential service & `POST /api/v1/ice-servers` endpoint (`TurnCredentialService`)
+- [x] .NET `IIceConfigurationService` (`BackendIceConfigurationService`) with near-expiry refresh, fallback strategies (`AutoDirectWithTurnFallback`, `LanDirectOnly`, `PreferTurnRelay`), and zero secret logging
+- [x] ICE diagnostics (`IceGatheringState`, `IceConnectionState`, `SelectedCandidatePairDetail`, `ConnectionEstablishmentMs`, `IsTurnRelayActive`) surfaced safely in Session Viewer
+- [x] Cross-instance Redis Pub/Sub WebSocket signaling (`SignalingPubSubBus` with HMAC-SHA256 integrity, bounded queues, deduplication, participant verification, and reconnect)
+
+## Milestone 8: Cross-Platform Native Parity
 - [ ] macOS (`ScreenCaptureKit`, `VideoToolbox`, `CGEvent`) and Linux (`PipeWire`, `VA-API`, `libei`) adapters
 
-## Milestone 8: Release Engineering
+## Milestone 9: Release Engineering
 - [ ] Installers, code signing, auto-updater, privacy-preserving diagnostics, security audit
 
 ## Known Milestone 1 Limitations

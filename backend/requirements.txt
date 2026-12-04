@@ -1,12 +1,26 @@
-# RemoteX Backend (Milestone 6 Plan)
-# FastAPI + WebSockets signaling + PostgreSQL + SQLAlchemy + Alembic + Redis.
-# Not active in Milestone 1 (Desktop Foundation uses local MockConnectionService).
+# Web framework & ASGI
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.6
+pydantic-settings==2.7.1
+email-validator==2.2.0
 
-fastapi>=0.115.0
-uvicorn[standard]>=0.32.0
-sqlalchemy>=2.0.36
-alembic>=1.14.0
-psycopg[binary]>=3.2.0
-redis>=5.2.0
-pydantic>=2.10.0
-pytest>=8.3.0
+# Database & Migrations
+sqlalchemy[asyncio]==2.0.37
+asyncpg==0.30.0
+psycopg[binary]==3.2.4
+alembic==1.14.1
+
+# Cache & Ephemeral State
+redis==5.2.1
+
+# Security & Cryptography
+argon2-cffi==23.1.0
+PyJWT==2.10.1
+
+# Testing
+pytest==8.3.4
+pytest-asyncio==0.25.3
+httpx==0.28.1
+websockets==14.2
+aiosqlite==0.20.0

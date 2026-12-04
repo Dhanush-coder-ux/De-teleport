@@ -26,12 +26,17 @@ public sealed record AppSettings
     public bool SaveSessionHistory { get; init; } = true;
     public int MaxSessionHistoryEntries { get; init; } = 50;
 
-    // Network & WebRTC (STUN / TURN / LAN)
+    // Network & WebRTC (STUN / TURN / LAN / Centralized Backend)
+    public SignalingConnectionMode SignalingMode { get; init; } = SignalingConnectionMode.LanDirect;
+    public string BackendBaseUrl { get; init; } = "http://127.0.0.1:8000";
     public int LanSignalingPort { get; init; } = 47920;
     public string StunServerUrl { get; init; } = "stun:stun.l.google.com:19302";
     public string TurnServerUrl { get; init; } = string.Empty;
     public string TurnUsername { get; init; } = string.Empty;
     public string TurnCredential { get; init; } = string.Empty;
+    public IceFallbackStrategy IceFallbackStrategy { get; init; } = IceFallbackStrategy.AutoDirectWithTurnFallback;
+    public bool EnableTurnFallback { get; init; } = true;
+    public bool PreferTurnTls { get; init; } = true;
 
     // Advanced Session Features (Milestone 5 — always OFF by default; never auto-enable in new sessions)
     public bool AllowClipboardSync { get; init; } = false;
@@ -53,6 +58,7 @@ public sealed record AppSettings
         RequestExpirationSeconds = Math.Clamp(RequestExpirationSeconds, 15, 120),
         RequireExplicitApproval = true, // Mandatory: no unattended access
         MaxSessionHistoryEntries = Math.Clamp(MaxSessionHistoryEntries, 5, 200),
+        BackendBaseUrl = string.IsNullOrWhiteSpace(BackendBaseUrl) ? "http://127.0.0.1:8000" : BackendBaseUrl.Trim().TrimEnd('/'),
         LanSignalingPort = Math.Clamp(LanSignalingPort, 1024, 65535),
         StunServerUrl = (StunServerUrl ?? string.Empty).Trim(),
         TurnServerUrl = (TurnServerUrl ?? string.Empty).Trim(),
