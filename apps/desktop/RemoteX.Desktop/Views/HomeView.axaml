@@ -197,7 +197,7 @@
               <TextBlock FontSize="12"
                          Foreground="{DynamicResource TextSecondaryBrush}"
                          TextWrapping="Wrap"
-                         Text="Milestone 1 uses a local mock signaling transport for connection approval testing. Real WebRTC video streaming arrives in Milestones 2–3." />
+                         Text="Direct peer-to-peer LAN connection enforces TLS certificate pinning, single-use pairing codes, explicit host consent, DTLS-SRTP media, and per-session opt-in Clipboard, File Transfer, System Audio, and Multi-Monitor switching." />
             </Border>
           </StackPanel>
         </Border>

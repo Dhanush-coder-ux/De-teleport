@@ -49,6 +49,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "security", "security", "{AF
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RemoteX.SecurityTests", "tests\security\RemoteX.SecurityTests.csproj", "{53243164-7658-4B64-A820-6EDCD7DB8020}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RemoteX.Transfer", "engines\RemoteX.Transfer\RemoteX.Transfer.csproj", "{7E36A3D2-753B-4FDE-9D3B-70D623632889}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -227,6 +229,18 @@ Global
 		{53243164-7658-4B64-A820-6EDCD7DB8020}.Release|x64.Build.0 = Release|Any CPU
 		{53243164-7658-4B64-A820-6EDCD7DB8020}.Release|x86.ActiveCfg = Release|Any CPU
 		{53243164-7658-4B64-A820-6EDCD7DB8020}.Release|x86.Build.0 = Release|Any CPU
+		{7E36A3D2-753B-4FDE-9D3B-70D623632889}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7E36A3D2-753B-4FDE-9D3B-70D623632889}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7E36A3D2-753B-4FDE-9D3B-70D623632889}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{7E36A3D2-753B-4FDE-9D3B-70D623632889}.Debug|x64.Build.0 = Debug|Any CPU
+		{7E36A3D2-753B-4FDE-9D3B-70D623632889}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{7E36A3D2-753B-4FDE-9D3B-70D623632889}.Debug|x86.Build.0 = Debug|Any CPU
+		{7E36A3D2-753B-4FDE-9D3B-70D623632889}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7E36A3D2-753B-4FDE-9D3B-70D623632889}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7E36A3D2-753B-4FDE-9D3B-70D623632889}.Release|x64.ActiveCfg = Release|Any CPU
+		{7E36A3D2-753B-4FDE-9D3B-70D623632889}.Release|x64.Build.0 = Release|Any CPU
+		{7E36A3D2-753B-4FDE-9D3B-70D623632889}.Release|x86.ActiveCfg = Release|Any CPU
+		{7E36A3D2-753B-4FDE-9D3B-70D623632889}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -251,5 +265,6 @@ Global
 		{7114FFFA-6697-4B51-A55B-DCBADADF37CE} = {28A6993C-471E-82FE-7D9E-AD3B1EC22BD9}
 		{AFF0839D-F866-33C7-E8C2-547BAEB3ADA1} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{53243164-7658-4B64-A820-6EDCD7DB8020} = {AFF0839D-F866-33C7-E8C2-547BAEB3ADA1}
+		{7E36A3D2-753B-4FDE-9D3B-70D623632889} = {C413B5E3-D468-3AA7-62B4-C1AFA444D573}
 	EndGlobalSection
 EndGlobal

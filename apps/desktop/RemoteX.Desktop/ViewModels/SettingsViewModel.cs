@@ -63,6 +63,19 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [ObservableProperty]
     private string _turnCredential = string.Empty;
 
+    // Milestone 5 Feature Policies (never auto-enable sharing in a new session)
+    [ObservableProperty]
+    private bool _allowClipboardSync;
+
+    [ObservableProperty]
+    private int _maxClipboardTextKb = 256;
+
+    [ObservableProperty]
+    private int _maxFileTransferSizeMb = 500;
+
+    [ObservableProperty]
+    private bool _allowRemoteAudioSharing;
+
     public bool RequireExplicitApproval => true;
 
     public IReadOnlyList<AppThemePreference> ThemeOptions { get; } = Enum.GetValues<AppThemePreference>();
@@ -72,6 +85,8 @@ public sealed partial class SettingsViewModel : ViewModelBase
     public IReadOnlyList<VideoQualityPreset> QualityPresetOptions { get; } = Enum.GetValues<VideoQualityPreset>();
     public IReadOnlyList<int> PairingExpirationMinuteOptions { get; } = [1, 5, 10, 15, 30, 60];
     public IReadOnlyList<int> RequestExpirationSecondOptions { get; } = [15, 30, 45, 60, 90, 120];
+    public IReadOnlyList<int> ClipboardMaxKbOptions { get; } = [64, 128, 256, 512, 1024, 2048];
+    public IReadOnlyList<int> FileTransferMaxMbOptions { get; } = [50, 100, 250, 500, 1024, 2048, 4096];
 
     public SettingsViewModel(
         ISettingsService settingsService,
@@ -108,6 +123,10 @@ public sealed partial class SettingsViewModel : ViewModelBase
         TurnServerUrl = settings.TurnServerUrl;
         TurnUsername = settings.TurnUsername;
         TurnCredential = settings.TurnCredential;
+        AllowClipboardSync = settings.AllowClipboardSync;
+        MaxClipboardTextKb = settings.MaxClipboardTextKb;
+        MaxFileTransferSizeMb = settings.MaxFileTransferSizeMb;
+        AllowRemoteAudioSharing = settings.AllowRemoteAudioSharing;
         _themeService.ApplyTheme(settings.Theme);
     }
 
@@ -136,7 +155,11 @@ public sealed partial class SettingsViewModel : ViewModelBase
             StunServerUrl = StunServerUrl,
             TurnServerUrl = TurnServerUrl,
             TurnUsername = TurnUsername,
-            TurnCredential = TurnCredential
+            TurnCredential = TurnCredential,
+            AllowClipboardSync = AllowClipboardSync,
+            MaxClipboardTextKb = MaxClipboardTextKb,
+            MaxFileTransferSizeMb = MaxFileTransferSizeMb,
+            AllowRemoteAudioSharing = AllowRemoteAudioSharing
         });
 
         if (result.IsSuccess && result.Value is not null)

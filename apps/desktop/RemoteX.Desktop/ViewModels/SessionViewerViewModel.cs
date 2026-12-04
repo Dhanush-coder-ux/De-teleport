@@ -10,12 +10,14 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using RemoteX.Capture.Windows;
 using RemoteX.Contracts.Engines;
 using RemoteX.Contracts.Services;
 using RemoteX.Desktop.Services;
 using RemoteX.Domain.Entities;
 using RemoteX.Domain.Enums;
+using RemoteX.Infrastructure.Storage;
 using RemoteX.WebRTC;
 using RemoteX.WebRTC.Signaling;
 
@@ -168,6 +170,39 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     private bool _isControlRequested;
 
     [ObservableProperty]
+    private ClipboardSyncState _clipboardPermissionState = ClipboardSyncState.Disabled;
+
+    [ObservableProperty]
+    private string _clipboardStatusLabel = "Clipboard Off";
+
+    [ObservableProperty]
+    private bool _isClipboardEnabled;
+
+    [ObservableProperty]
+    private bool _isClipboardRequested;
+
+    [ObservableProperty]
+    private RemoteAudioShareState _audioPermissionState = RemoteAudioShareState.Disabled;
+
+    [ObservableProperty]
+    private string _audioStatusLabel = "Audio Off";
+
+    [ObservableProperty]
+    private bool _isAudioEnabled;
+
+    [ObservableProperty]
+    private bool _isAudioRequested;
+
+    [ObservableProperty]
+    private bool _isAudioMuted;
+
+    [ObservableProperty]
+    private double _audioVolume = 1.0;
+
+    [ObservableProperty]
+    private bool _isFileTransferPanelOpen;
+
+    [ObservableProperty]
     private string? _inputErrorMessage;
 
     [ObservableProperty]
@@ -180,6 +215,7 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     private int _previewPixelHeight;
 
     private bool _suppressMonitorSelectionSync;
+    private string _syncedActiveMonitorId = string.Empty;
 
     public event EventHandler<RemoteControlRequestViewModel?>? HostControlPromptChanged;
     public event EventHandler<bool>? HostControlActiveChanged;
@@ -189,9 +225,32 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     public bool CanReleaseControl => IsStreaming && IsViewerSession && IsControlEnabled;
     public bool CanHostEnableControl => IsStreaming && IsHostSession && !IsControlEnabled;
     public bool CanHostStopControl => IsStreaming && IsHostSession && IsControlEnabled;
+    public bool CanRequestClipboard => IsStreaming && IsViewerSession && !IsClipboardEnabled && !IsClipboardRequested;
+    public bool CanViewerStopClipboard => IsStreaming && IsViewerSession && IsClipboardEnabled;
+    public bool CanHostEnableClipboard => IsStreaming && IsHostSession && !IsClipboardEnabled;
+    public bool CanHostStopClipboard => IsStreaming && IsHostSession && IsClipboardEnabled;
+    public bool CanRequestAudio => IsStreaming && IsViewerSession && !IsAudioEnabled && !IsAudioRequested;
+    public bool CanHostEnableAudio => IsStreaming && IsHostSession && !IsAudioEnabled;
+    public bool CanViewerMuteAudio => IsStreaming && IsViewerSession && IsAudioEnabled;
+    public string AudioMuteButtonLabel => IsAudioMuted ? "Unmute" : "Mute Audio";
+    public bool HasMultipleMonitors => MonitorOptions.Count > 1;
+    public string ActiveMonitorPositionLabel
+    {
+        get
+        {
+            if (MonitorOptions.Count <= 1 || SelectedMonitor is null)
+            {
+                return string.Empty;
+            }
+
+            int idx = MonitorOptions.IndexOf(SelectedMonitor);
+            return idx >= 0 ? $"Display {idx + 1}/{MonitorOptions.Count}" : $"Displays: {MonitorOptions.Count}";
+        }
+    }
     public bool CanSelectMonitor => !IsCapturing && MonitorOptions.Count > 0;
 
     public ObservableCollection<MonitorOptionItem> MonitorOptions { get; } = [];
+    public ObservableCollection<FileTransferItemViewModel> FileTransfers { get; } = [];
 
     public IReadOnlyList<PreferredResolution> ResolutionOptions { get; } = Enum.GetValues<PreferredResolution>();
     public IReadOnlyList<PreferredFrameRate> FrameRateOptions { get; } = Enum.GetValues<PreferredFrameRate>();
@@ -226,20 +285,24 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     {
         try
         {
-            IReadOnlyList<MonitorDescriptor> monitors = await _monitorProvider.GetMonitorsAsync();
-            string? previousId = SelectedMonitor?.Monitor.MonitorId;
-
-            MonitorOptions.Clear();
-            foreach (MonitorDescriptor monitor in monitors)
+            if (IsViewerSession && HasStreamingChannel)
             {
-                MonitorOptions.Add(new MonitorOptionItem(monitor));
+                if (IsStreaming && _streamingCoordinator is not null)
+                {
+                    await _streamingCoordinator.SendRequestMonitorSyncAsync();
+                }
+                return;
             }
 
-            SelectedMonitor = MonitorOptions.FirstOrDefault(m => m.Monitor.MonitorId == previousId)
-                              ?? MonitorOptions.FirstOrDefault(m => m.Monitor.IsPrimary)
-                              ?? MonitorOptions.FirstOrDefault();
+            IReadOnlyList<MonitorDescriptor> monitors = await _monitorProvider.GetMonitorsAsync();
+            string? preferredId = SelectedMonitor?.Monitor.MonitorId;
+            ApplySynchronizedMonitorList(monitors, preferredId);
 
-            if (SelectedMonitor is not null && !IsCapturing && !IsStreaming)
+            if (IsHostSession && IsStreaming && _streamingCoordinator is not null)
+            {
+                await _streamingCoordinator.RefreshHostMonitorsAsync();
+            }
+            else if (SelectedMonitor is not null && !IsCapturing && !IsStreaming)
             {
                 ResolutionIndicator = $"{SelectedMonitor.Monitor.Width}×{SelectedMonitor.Monitor.Height}";
             }
@@ -265,6 +328,12 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
         HasStreamingChannel = _lanSignaling is not null;
         CanUseLocalCapture = !HasStreamingChannel;
         ApplyControlPermissionState(RemoteControlPermissionState.Disabled, "Remote control disabled by default.");
+        ApplyClipboardPermissionState(ClipboardSyncState.Disabled, "Clipboard synchronization disabled by default.");
+        ApplyAudioPermissionState(RemoteAudioShareState.Disabled, "Remote system audio disabled by default.");
+        IsAudioMuted = false;
+        AudioVolume = 1.0;
+        FileTransfers.Clear();
+        IsFileTransferPanelOpen = false;
 
         AppSettings settings = _settingsService.CurrentSettings;
         SelectedResolution = settings.PreferredResolution;
@@ -411,7 +480,10 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
 
         try
         {
-            await RefreshMonitorsAsync();
+            if (!IsViewerSession)
+            {
+                await RefreshMonitorsAsync();
+            }
 
             var coordinator = _serviceProvider.GetRequiredService<StreamingSessionCoordinator>();
             coordinator.RemoteFrameDecoded += OnRemoteFrameDecoded;
@@ -419,12 +491,20 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
             coordinator.ConnectionStateChanged += OnWebRtcConnectionStateChanged;
             coordinator.ControlPermissionStateChanged += OnCoordinatorControlPermissionChanged;
             coordinator.ControlPermissionRequested += OnCoordinatorControlPermissionRequested;
+            coordinator.ClipboardPermissionStateChanged += OnCoordinatorClipboardPermissionChanged;
+            coordinator.ClipboardPermissionRequested += OnCoordinatorClipboardPermissionRequested;
+            coordinator.AudioPermissionStateChanged += OnCoordinatorAudioPermissionChanged;
+            coordinator.AudioPermissionRequested += OnCoordinatorAudioPermissionRequested;
+            coordinator.IncomingFileOfferReceived += OnCoordinatorIncomingFileOfferReceived;
+            coordinator.FileTransferProgressChanged += OnCoordinatorFileTransferProgressChanged;
             coordinator.RemoteMonitorsUpdated += OnCoordinatorRemoteMonitorsUpdated;
+            coordinator.HostMonitorsUpdated += OnCoordinatorHostMonitorsUpdated;
             coordinator.InputErrorOccurred += OnCoordinatorInputError;
             _streamingCoordinator = coordinator;
 
             IReadOnlyList<IceServerConfiguration> iceServers = BuildIceServerConfiguration();
             AppSettings settings = _settingsService.CurrentSettings.Sanitize();
+            string? stagingRoot = _serviceProvider.GetService<IOptions<StorageOptions>>()?.Value.DataDirectory;
 
             if (_session.Direction == ConnectionDirection.Incoming)
             {
@@ -442,7 +522,10 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
                     settings.PreferredFrameRate,
                     settings.VideoQualityPreset,
                     iceServers,
-                    suppressCpuCaptureReadback: true);
+                    suppressCpuCaptureReadback: true,
+                    maxClipboardTextBytes: settings.MaxClipboardTextKb * 1024,
+                    maxFileTransferBytes: settings.MaxFileTransferSizeMb * 1024L * 1024L,
+                    fileTransferStagingRoot: stagingRoot);
             }
             else
             {
@@ -450,7 +533,10 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
                 await coordinator.StartViewerStreamingAsync(
                     _session,
                     _lanSignaling,
-                    iceServers);
+                    iceServers,
+                    maxClipboardTextBytes: settings.MaxClipboardTextKb * 1024,
+                    maxFileTransferBytes: settings.MaxFileTransferSizeMb * 1024L * 1024L,
+                    fileTransferStagingRoot: stagingRoot);
             }
 
             IsStreaming = true;
@@ -475,6 +561,8 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
         HostControlPromptChanged?.Invoke(this, null);
         HostControlActiveChanged?.Invoke(this, false);
         ApplyControlPermissionState(RemoteControlPermissionState.Disabled, "Stream stopped.");
+        ApplyClipboardPermissionState(ClipboardSyncState.Disabled, "Stream stopped.");
+        ApplyAudioPermissionState(RemoteAudioShareState.Disabled, "Stream stopped.");
 
         if (coord is not null)
         {
@@ -483,7 +571,14 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
             coord.ConnectionStateChanged -= OnWebRtcConnectionStateChanged;
             coord.ControlPermissionStateChanged -= OnCoordinatorControlPermissionChanged;
             coord.ControlPermissionRequested -= OnCoordinatorControlPermissionRequested;
+            coord.ClipboardPermissionStateChanged -= OnCoordinatorClipboardPermissionChanged;
+            coord.ClipboardPermissionRequested -= OnCoordinatorClipboardPermissionRequested;
+            coord.AudioPermissionStateChanged -= OnCoordinatorAudioPermissionChanged;
+            coord.AudioPermissionRequested -= OnCoordinatorAudioPermissionRequested;
+            coord.IncomingFileOfferReceived -= OnCoordinatorIncomingFileOfferReceived;
+            coord.FileTransferProgressChanged -= OnCoordinatorFileTransferProgressChanged;
             coord.RemoteMonitorsUpdated -= OnCoordinatorRemoteMonitorsUpdated;
+            coord.HostMonitorsUpdated -= OnCoordinatorHostMonitorsUpdated;
             coord.InputErrorOccurred -= OnCoordinatorInputError;
             try
             {
@@ -641,6 +736,230 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
         });
     }
 
+    private void OnCoordinatorClipboardPermissionChanged(object? sender, ClipboardSyncStateChangedEventArgs args)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            ApplyClipboardPermissionState(args.State, args.Reason);
+            if (args.State != ClipboardSyncState.Requested)
+            {
+                HostControlPromptChanged?.Invoke(this, null);
+            }
+
+            if (args.State == ClipboardSyncState.Revoked && IsViewerSession)
+            {
+                _toastAction(args.Reason, true);
+            }
+            else if (args.State == ClipboardSyncState.Enabled)
+            {
+                _toastAction(args.Reason, false);
+            }
+        });
+    }
+
+    private void OnCoordinatorClipboardPermissionRequested(object? sender, string message)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!IsHostSession || _streamingCoordinator is null)
+            {
+                return;
+            }
+
+            bool settingAllows = _settingsService.CurrentSettings.AllowClipboardSync;
+            string warning = settingAllows
+                ? "Allowing enables bidirectional UTF-8 text clipboard sync for this active session only. You can click Stop Clipboard at any time to revoke immediately."
+                : "Note: Clipboard sync is blocked by default in Settings. Approving enables bidirectional UTF-8 text sync for this session only.";
+
+            var prompt = new RemoteControlRequestViewModel(
+                RemoteDisplayName,
+                RemoteDeviceId,
+                message,
+                async () =>
+                {
+                    if (_streamingCoordinator is not null)
+                    {
+                        await _streamingCoordinator.GrantClipboardSyncAsync("Explicitly allowed by host via permission prompt.");
+                    }
+                    HostControlPromptChanged?.Invoke(this, null);
+                },
+                async () =>
+                {
+                    if (_streamingCoordinator is not null)
+                    {
+                        await _streamingCoordinator.DenyClipboardSyncAsync("Host denied clipboard sync request.");
+                    }
+                    HostControlPromptChanged?.Invoke(this, null);
+                },
+                title: "Clipboard Synchronization Request",
+                subtitle: "Clipboard sync is disabled by default until you explicitly allow it.",
+                warningText: warning,
+                allowLabel: "Allow Clipboard Sync",
+                denyLabel: "Deny Clipboard");
+
+            HostControlPromptChanged?.Invoke(this, prompt);
+        });
+    }
+
+    private void OnCoordinatorAudioPermissionChanged(object? sender, RemoteAudioStateChangedEventArgs args)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            ApplyAudioPermissionState(args.State, args.Reason);
+            if (args.State != RemoteAudioShareState.Requested)
+            {
+                HostControlPromptChanged?.Invoke(this, null);
+            }
+
+            if (args.State == RemoteAudioShareState.Revoked && IsViewerSession)
+            {
+                _toastAction(args.Reason, true);
+            }
+            else if (args.State == RemoteAudioShareState.Enabled)
+            {
+                if (_streamingCoordinator is { } coord)
+                {
+                    coord.SetAudioMuted(IsAudioMuted);
+                    coord.SetAudioVolume(AudioVolume);
+                }
+                _toastAction(args.Reason, false);
+            }
+        });
+    }
+
+    private void OnCoordinatorAudioPermissionRequested(object? sender, string message)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!IsHostSession || _streamingCoordinator is null)
+            {
+                return;
+            }
+
+            bool settingAllows = _settingsService.CurrentSettings.AllowRemoteAudioSharing;
+            string warning = settingAllows
+                ? "Allowing streams live host system audio (48 kHz Opus over DTLS-SRTP) for this session only. Click Stop Audio at any time to stop immediately."
+                : "Note: Remote system audio is blocked by default in Settings. Approving enables system audio streaming for this session only.";
+
+            var prompt = new RemoteControlRequestViewModel(
+                RemoteDisplayName,
+                RemoteDeviceId,
+                message,
+                async () =>
+                {
+                    if (_streamingCoordinator is not null)
+                    {
+                        await _streamingCoordinator.GrantAudioAsync("Explicitly allowed by host via audio prompt.");
+                    }
+                    HostControlPromptChanged?.Invoke(this, null);
+                },
+                async () =>
+                {
+                    if (_streamingCoordinator is not null)
+                    {
+                        await _streamingCoordinator.DenyAudioAsync("Host denied remote system audio request.");
+                    }
+                    HostControlPromptChanged?.Invoke(this, null);
+                },
+                title: "Remote System Audio Request",
+                subtitle: "System audio sharing is disabled by default until you explicitly allow it.",
+                warningText: warning,
+                allowLabel: "Allow System Audio",
+                denyLabel: "Deny Audio");
+
+            HostControlPromptChanged?.Invoke(this, prompt);
+        });
+    }
+
+    private void OnCoordinatorIncomingFileOfferReceived(object? sender, IncomingFileOfferEventArgs offer)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_streamingCoordinator is null)
+            {
+                return;
+            }
+
+            string sizeText = FileTransferItemViewModel.FormatSize(offer.TotalBytes);
+            string hashPreview = offer.ExpectedSha256Hex.Length >= 12
+                ? offer.ExpectedSha256Hex[..12]
+                : offer.ExpectedSha256Hex;
+
+            var prompt = new RemoteControlRequestViewModel(
+                RemoteDisplayName,
+                RemoteDeviceId,
+                offer.SanitizedFileName,
+                async () =>
+                {
+                    HostControlPromptChanged?.Invoke(this, null);
+                    if (_streamingCoordinator is not { } coord)
+                    {
+                        return;
+                    }
+
+                    IFileDialogService? dialogService = _serviceProvider.GetService<IFileDialogService>();
+                    string? destinationPath = dialogService is not null
+                        ? await dialogService.PickSaveFileAsync($"Save Incoming File ({sizeText})", offer.SanitizedFileName)
+                        : null;
+
+                    if (string.IsNullOrWhiteSpace(destinationPath))
+                    {
+                        await coord.RejectFileTransferAsync(offer.TransferId, "Save dialog cancelled.");
+                        return;
+                    }
+
+                    IsDisplaySettingsOpen = false;
+                    IsFileTransferPanelOpen = true;
+                    await coord.AcceptFileTransferAsync(offer.TransferId, destinationPath, overwrite: true);
+                },
+                async () =>
+                {
+                    HostControlPromptChanged?.Invoke(this, null);
+                    if (_streamingCoordinator is not null)
+                    {
+                        await _streamingCoordinator.RejectFileTransferAsync(offer.TransferId, "Declined by recipient.");
+                    }
+                },
+                title: "Incoming File Transfer",
+                subtitle: $"{offer.SanitizedFileName} ({sizeText})",
+                warningText: $"Peer wants to send '{offer.SanitizedFileName}' ({sizeText}, SHA-256: {hashPreview}…). Files are verified before saving and never executed automatically.",
+                allowLabel: "Accept & Save As...",
+                denyLabel: "Reject File");
+
+            HostControlPromptChanged?.Invoke(this, prompt);
+        });
+    }
+
+    private void OnCoordinatorFileTransferProgressChanged(object? sender, FileTransferProgress progress)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            FileTransferItemViewModel? existing = FileTransfers.FirstOrDefault(x => x.TransferId == progress.TransferId);
+            if (existing is null)
+            {
+                existing = new FileTransferItemViewModel(
+                    progress,
+                    id => _streamingCoordinator?.PauseFileTransferAsync(id) ?? Task.CompletedTask,
+                    id => _streamingCoordinator?.ResumeFileTransferAsync(id) ?? Task.CompletedTask,
+                    id => _streamingCoordinator?.CancelFileTransferAsync(id) ?? Task.CompletedTask);
+                FileTransfers.Insert(0, existing);
+            }
+            else
+            {
+                existing.Update(progress);
+            }
+
+            if (progress.State == FileTransferState.Completed)
+            {
+                _toastAction($"File transfer complete (SHA-256 verified): {progress.SanitizedFileName}", false);
+            }
+            else if (progress.State == FileTransferState.Failed)
+            {
+                _toastAction($"File transfer failed ({progress.SanitizedFileName}): {progress.ErrorMessage}", true);
+            }
+        });
+    }
+
     private void OnCoordinatorRemoteMonitorsUpdated(object? sender, (IReadOnlyList<MonitorDescriptor> Monitors, string ActiveMonitorId) update)
     {
         Dispatcher.UIThread.Post(() =>
@@ -650,25 +969,84 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
                 return;
             }
 
-            _suppressMonitorSelectionSync = true;
-            try
+            ApplySynchronizedMonitorList(update.Monitors, update.ActiveMonitorId);
+        });
+    }
+
+    private void OnCoordinatorHostMonitorsUpdated(object? sender, (IReadOnlyList<MonitorDescriptor> Monitors, string ActiveMonitorId) update)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!IsHostSession)
+            {
+                return;
+            }
+
+            ApplySynchronizedMonitorList(update.Monitors, update.ActiveMonitorId);
+        });
+    }
+
+    private void ApplySynchronizedMonitorList(IReadOnlyList<MonitorDescriptor> monitors, string? activeMonitorId)
+    {
+        _suppressMonitorSelectionSync = true;
+        try
+        {
+            if (!AreMonitorListsEquivalent(MonitorOptions, monitors))
             {
                 MonitorOptions.Clear();
-                foreach (MonitorDescriptor m in update.Monitors)
+                foreach (MonitorDescriptor m in monitors)
                 {
                     MonitorOptions.Add(new MonitorOptionItem(m));
                 }
+            }
 
-                SelectedMonitor = MonitorOptions.FirstOrDefault(m =>
-                                      string.Equals(m.Monitor.MonitorId, update.ActiveMonitorId, StringComparison.OrdinalIgnoreCase))
-                                  ?? MonitorOptions.FirstOrDefault();
-                OnPropertyChanged(nameof(CanSelectMonitor));
-            }
-            finally
+            MonitorOptionItem? match = !string.IsNullOrWhiteSpace(activeMonitorId)
+                ? MonitorOptions.FirstOrDefault(m =>
+                    string.Equals(m.Monitor.MonitorId, activeMonitorId, StringComparison.OrdinalIgnoreCase))
+                : null;
+            match ??= MonitorOptions.FirstOrDefault(m => m.Monitor.IsPrimary) ?? MonitorOptions.FirstOrDefault();
+
+            _syncedActiveMonitorId = match?.Monitor.MonitorId ?? string.Empty;
+            if (!Equals(SelectedMonitor, match))
             {
-                _suppressMonitorSelectionSync = false;
+                SelectedMonitor = match;
             }
-        });
+
+            OnPropertyChanged(nameof(CanSelectMonitor));
+            OnPropertyChanged(nameof(HasMultipleMonitors));
+            OnPropertyChanged(nameof(ActiveMonitorPositionLabel));
+        }
+        finally
+        {
+            // Release after pending UI layout/ComboBox binding updates settle so SelectionChanged cannot echo back
+            Dispatcher.UIThread.Post(() => _suppressMonitorSelectionSync = false, DispatcherPriority.Background);
+        }
+    }
+
+    private static bool AreMonitorListsEquivalent(IReadOnlyList<MonitorOptionItem> current, IReadOnlyList<MonitorDescriptor> incoming)
+    {
+        if (current.Count != incoming.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < current.Count; i++)
+        {
+            MonitorDescriptor a = current[i].Monitor;
+            MonitorDescriptor b = incoming[i];
+            if (!string.Equals(a.MonitorId, b.MonitorId, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(a.FriendlyName, b.FriendlyName, StringComparison.Ordinal) ||
+                a.Width != b.Width ||
+                a.Height != b.Height ||
+                a.Left != b.Left ||
+                a.Top != b.Top ||
+                a.IsPrimary != b.IsPrimary)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private void OnCoordinatorInputError(object? sender, string message)
@@ -722,7 +1100,158 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanReleaseControl));
         OnPropertyChanged(nameof(CanHostEnableControl));
         OnPropertyChanged(nameof(CanHostStopControl));
+        OnPropertyChanged(nameof(CanRequestClipboard));
+        OnPropertyChanged(nameof(CanViewerStopClipboard));
+        OnPropertyChanged(nameof(CanHostEnableClipboard));
+        OnPropertyChanged(nameof(CanHostStopClipboard));
+        OnPropertyChanged(nameof(CanRequestAudio));
+        OnPropertyChanged(nameof(CanHostEnableAudio));
+        OnPropertyChanged(nameof(CanViewerMuteAudio));
+        OnPropertyChanged(nameof(AudioMuteButtonLabel));
+        OnPropertyChanged(nameof(HasMultipleMonitors));
+        OnPropertyChanged(nameof(ActiveMonitorPositionLabel));
         OnPropertyChanged(nameof(CanSelectMonitor));
+    }
+
+    private void ApplyAudioPermissionState(RemoteAudioShareState state, string? reason)
+    {
+        AudioPermissionState = state;
+        IsAudioEnabled = state == RemoteAudioShareState.Enabled;
+        IsAudioRequested = state == RemoteAudioShareState.Requested;
+
+        AudioStatusLabel = state switch
+        {
+            RemoteAudioShareState.Enabled => IsAudioMuted ? "Audio Muted" : "Audio Live",
+            RemoteAudioShareState.Requested => "Audio Pending...",
+            RemoteAudioShareState.Revoked => "Audio Revoked",
+            _ => "Audio Off"
+        };
+
+        NotifyControlCommandProperties();
+    }
+
+    partial void OnAudioVolumeChanged(double value)
+    {
+        _streamingCoordinator?.SetAudioVolume(Math.Clamp(value, 0.0, 1.0));
+    }
+
+    partial void OnIsAudioMutedChanged(bool value)
+    {
+        _streamingCoordinator?.SetAudioMuted(value);
+        if (IsAudioEnabled)
+        {
+            AudioStatusLabel = value ? "Audio Muted" : "Audio Live";
+        }
+        NotifyControlCommandProperties();
+    }
+
+    [RelayCommand]
+    private async Task RequestRemoteAudioAsync()
+    {
+        if (_streamingCoordinator is null || !IsViewerSession)
+        {
+            return;
+        }
+
+        try
+        {
+            await _streamingCoordinator.RequestAudioAsync();
+        }
+        catch (Exception ex)
+        {
+            _toastAction(ex.Message, true);
+        }
+    }
+
+    [RelayCommand]
+    private async Task GrantRemoteAudioAsync()
+    {
+        if (_streamingCoordinator is null || !IsHostSession)
+        {
+            return;
+        }
+
+        await _streamingCoordinator.GrantAudioAsync("Explicitly enabled by host.");
+        HostControlPromptChanged?.Invoke(this, null);
+    }
+
+    [RelayCommand]
+    private async Task StopRemoteAudioAsync()
+    {
+        if (_streamingCoordinator is null)
+        {
+            return;
+        }
+
+        await _streamingCoordinator.RevokeAudioAsync("Remote system audio stopped immediately.");
+        HostControlPromptChanged?.Invoke(this, null);
+        _toastAction("Remote system audio stopped.", false);
+    }
+
+    [RelayCommand]
+    private void ToggleAudioMute()
+    {
+        IsAudioMuted = !IsAudioMuted;
+    }
+
+    private void ApplyClipboardPermissionState(ClipboardSyncState state, string? reason)
+    {
+        ClipboardPermissionState = state;
+        IsClipboardEnabled = state == ClipboardSyncState.Enabled;
+        IsClipboardRequested = state == ClipboardSyncState.Requested;
+
+        ClipboardStatusLabel = state switch
+        {
+            ClipboardSyncState.Enabled => "Clipboard Syncing",
+            ClipboardSyncState.Requested => "Clipboard Pending...",
+            ClipboardSyncState.Revoked => "Clipboard Revoked",
+            _ => "Clipboard Off"
+        };
+
+        NotifyControlCommandProperties();
+    }
+
+    [RelayCommand]
+    private async Task RequestClipboardSyncAsync()
+    {
+        if (_streamingCoordinator is null || !IsViewerSession)
+        {
+            return;
+        }
+
+        try
+        {
+            await _streamingCoordinator.RequestClipboardSyncAsync();
+        }
+        catch (Exception ex)
+        {
+            _toastAction(ex.Message, true);
+        }
+    }
+
+    [RelayCommand]
+    private async Task GrantClipboardSyncAsync()
+    {
+        if (_streamingCoordinator is null || !IsHostSession)
+        {
+            return;
+        }
+
+        await _streamingCoordinator.GrantClipboardSyncAsync("Explicitly enabled by host.");
+        HostControlPromptChanged?.Invoke(this, null);
+    }
+
+    [RelayCommand]
+    private async Task StopClipboardSyncAsync()
+    {
+        if (_streamingCoordinator is null)
+        {
+            return;
+        }
+
+        await _streamingCoordinator.RevokeClipboardSyncAsync("Clipboard synchronization stopped immediately.");
+        HostControlPromptChanged?.Invoke(this, null);
+        _toastAction("Clipboard synchronization stopped.", false);
     }
 
     [RelayCommand]
@@ -1109,6 +1638,8 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     partial void OnSelectedMonitorChanged(MonitorOptionItem? value)
     {
         OnPropertyChanged(nameof(CanSelectMonitor));
+        OnPropertyChanged(nameof(HasMultipleMonitors));
+        OnPropertyChanged(nameof(ActiveMonitorPositionLabel));
         if (value is null)
         {
             return;
@@ -1125,6 +1656,12 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
             return;
         }
 
+        if (string.Equals(_syncedActiveMonitorId, value.Monitor.MonitorId, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _syncedActiveMonitorId = value.Monitor.MonitorId;
         if (IsHostSession)
         {
             _ = _streamingCoordinator.SwitchHostMonitorAsync(value.Monitor);
@@ -1136,6 +1673,19 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     }
 
     [RelayCommand]
+    private void CycleMonitor()
+    {
+        if (MonitorOptions.Count <= 1 || SelectedMonitor is null)
+        {
+            return;
+        }
+
+        int currentIdx = MonitorOptions.IndexOf(SelectedMonitor);
+        int nextIdx = currentIdx >= 0 ? (currentIdx + 1) % MonitorOptions.Count : 0;
+        SelectedMonitor = MonitorOptions[nextIdx];
+    }
+
+    [RelayCommand]
     private void ToggleFullScreen()
     {
         IsFullScreen = !IsFullScreen;
@@ -1143,7 +1693,55 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void ToggleDisplaySettings() => IsDisplaySettingsOpen = !IsDisplaySettingsOpen;
+    private void ToggleDisplaySettings()
+    {
+        IsDisplaySettingsOpen = !IsDisplaySettingsOpen;
+        if (IsDisplaySettingsOpen)
+        {
+            IsFileTransferPanelOpen = false;
+        }
+    }
+
+    [RelayCommand]
+    private void ToggleFileTransfersPanel()
+    {
+        IsFileTransferPanelOpen = !IsFileTransferPanelOpen;
+        if (IsFileTransferPanelOpen)
+        {
+            IsDisplaySettingsOpen = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task SendFileAsync()
+    {
+        if (_streamingCoordinator is null || !IsStreaming)
+        {
+            return;
+        }
+
+        try
+        {
+            IFileDialogService? dialogService = _serviceProvider.GetService<IFileDialogService>();
+            string? path = dialogService is not null
+                ? await dialogService.PickOpenFileAsync("Select File to Send Securely")
+                : null;
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return;
+            }
+
+            await _streamingCoordinator.OfferFileAsync(path);
+            IsDisplaySettingsOpen = false;
+            IsFileTransferPanelOpen = true;
+            _toastAction($"File transfer offer sent: {Path.GetFileName(path)}", false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to initiate file transfer.");
+            _toastAction(ex.Message, true);
+        }
+    }
 
     [RelayCommand]
     private async Task ApplyDisplayPreferencesAsync()

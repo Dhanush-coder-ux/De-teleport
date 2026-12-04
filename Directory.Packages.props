@@ -23,8 +23,9 @@
     <PackageVersion Include="Microsoft.Extensions.Logging.Debug" Version="10.0.15" />
     <PackageVersion Include="Microsoft.Extensions.Options" Version="10.0.15" />
 
-    <!-- WebRTC -->
+    <!-- WebRTC & Audio -->
     <PackageVersion Include="SIPSorcery" Version="10.0.17" />
+    <PackageVersion Include="Concentus" Version="2.2.2" />
 
     <!-- Testing -->
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />

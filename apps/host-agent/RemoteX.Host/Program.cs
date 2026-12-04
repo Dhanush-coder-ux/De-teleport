@@ -8,6 +8,7 @@ using RemoteX.Contracts.Services;
 using RemoteX.Domain.Enums;
 using RemoteX.Infrastructure;
 using RemoteX.Input;
+using RemoteX.Transfer;
 using RemoteX.WebRTC;
 
 namespace RemoteX.Host;
@@ -28,6 +29,7 @@ public static class Program
             .AddRemoteXCaptureModule()
             .AddRemoteXInputModule()
             .AddRemoteXCodecModule()
+            .AddRemoteXTransferModule()
             .AddRemoteXWebRtcModule();
 
         builder.Services.AddHostedService<HostAgentWorker>();

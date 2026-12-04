@@ -17,8 +17,8 @@
                       Foreground="{DynamicResource WarningBrush}" />
           </Border>
           <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center" Spacing="2">
-            <TextBlock Classes="section-title" Text="Remote Control Permission Request" />
-            <TextBlock Classes="muted" Text="Remote input is disabled until you explicitly allow it." />
+            <TextBlock Classes="section-title" Text="{Binding Title}" />
+            <TextBlock Classes="muted" Text="{Binding Subtitle}" />
           </StackPanel>
         </Grid>
 
@@ -41,7 +41,7 @@
           <TextBlock FontSize="12.5"
                      Foreground="{DynamicResource TextPrimaryBrush}"
                      TextWrapping="Wrap"
-                     Text="Allowing grants keyboard and mouse control of this computer. You can click Stop Remote Control at any time to revoke immediately." />
+                     Text="{Binding WarningText}" />
         </Border>
 
         <Grid ColumnDefinitions="*,12,*">
@@ -51,14 +51,14 @@
                   HorizontalContentAlignment="Center"
                   IsEnabled="{Binding IsProcessing, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
                   Command="{Binding DenyCommand}"
-                  Content="Deny Control" />
+                  Content="{Binding DenyLabel}" />
           <Button Grid.Column="2"
                   Classes="primary"
                   HorizontalAlignment="Stretch"
                   HorizontalContentAlignment="Center"
                   IsEnabled="{Binding IsProcessing, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
                   Command="{Binding AllowCommand}"
-                  Content="Allow Remote Control" />
+                  Content="{Binding AllowLabel}" />
         </Grid>
       </StackPanel>
     </Border>

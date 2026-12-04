@@ -17,12 +17,19 @@ public sealed class SettingsServiceTests
         Assert.True(loaded.IsSuccess);
         Assert.Equal(AppThemePreference.Light, loaded.Value!.Theme);
         Assert.True(loaded.Value.RequireExplicitApproval);
+        Assert.False(loaded.Value.AllowClipboardSync);
+        Assert.False(loaded.Value.AllowRemoteAudioSharing);
+        Assert.Equal(256, loaded.Value.MaxClipboardTextKb);
+        Assert.Equal(500, loaded.Value.MaxFileTransferSizeMb);
 
         var updated = await sut.UpdateAsync(s => s with
         {
             Theme = AppThemePreference.Dark,
             PreferredResolution = PreferredResolution.Uhd4K,
             PairingCodeExpirationMinutes = 999,
+            MaxClipboardTextKb = 999999,
+            MaxFileTransferSizeMb = 999999,
+            AllowClipboardSync = true,
             RequireExplicitApproval = false // Must be overridden to true in M1
         });
 
@@ -30,6 +37,9 @@ public sealed class SettingsServiceTests
         Assert.Equal(AppThemePreference.Dark, updated.Value!.Theme);
         Assert.Equal(PreferredResolution.Uhd4K, updated.Value.PreferredResolution);
         Assert.Equal(60, updated.Value.PairingCodeExpirationMinutes);
+        Assert.Equal(2048, updated.Value.MaxClipboardTextKb);
+        Assert.Equal(4096, updated.Value.MaxFileTransferSizeMb);
+        Assert.True(updated.Value.AllowClipboardSync);
         Assert.True(updated.Value.RequireExplicitApproval);
 
         // Reload in fresh instance
@@ -37,5 +47,7 @@ public sealed class SettingsServiceTests
         var reloaded = await sutReloaded.LoadAsync();
         Assert.Equal(AppThemePreference.Dark, reloaded.Value!.Theme);
         Assert.Equal(PreferredResolution.Uhd4K, reloaded.Value.PreferredResolution);
+        Assert.Equal(2048, reloaded.Value.MaxClipboardTextKb);
+        Assert.True(reloaded.Value.AllowClipboardSync);
     }
 }

@@ -19,11 +19,13 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
 
     private readonly ILogger<SIPSorceryWebRtcPeerTransport> _logger;
     private readonly Lock _sync = new();
+    private readonly Lock _dcSendLock = new();
     private readonly Queue<RTCIceCandidateInit> _pendingRemoteCandidates = new();
 
     private RTCPeerConnection? _peerConnection;
     private RTCDataChannel? _controlChannel;
     private RTCDataChannel? _mouseChannel;
+    private RTCDataChannel? _fileChannel;
     private WebRtcPeerRole _role;
     private bool _remoteDescriptionSet;
     private bool _disposed;
@@ -53,13 +55,17 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
     public bool IsConnected => ConnectionState == WebRtcConnectionState.Connected;
     public WebRtcConnectionState ConnectionState { get; private set; } = WebRtcConnectionState.New;
     public bool IsControlChannelOpen => _controlChannel is { IsOpened: true };
+    public bool IsFileChannelOpen => _fileChannel is { IsOpened: true };
+    public bool IsAudioNegotiated { get; private set; }
 
     public event EventHandler<IceCandidateInfo>? LocalIceCandidateGenerated;
     public event EventHandler<WebRtcConnectionState>? ConnectionStateChanged;
     public event EventHandler<EncodedVideoPacket>? VideoPacketReceived;
+    public event EventHandler<EncodedAudioPacket>? AudioPacketReceived;
     public event EventHandler? KeyFrameRequested;
     public event EventHandler<ReadOnlyMemory<byte>>? DataChannelMessageReceived;
     public event EventHandler<bool>? ControlChannelStateChanged;
+    public event EventHandler<bool>? FileChannelStateChanged;
 
     public async Task InitializeAsync(
         IReadOnlyList<IceServerConfiguration> iceServers,
@@ -100,9 +106,20 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
         pc.addTrack(new MediaStreamTrack(h264Format, trackStatus));
         pc.MaxReconstructedVideoFrameSize = 8 * 1024 * 1024; // Set after addTrack so VideoStream is initialized
 
+        var opusFormat = new AudioFormat(
+            AudioCodecsEnum.OPUS,
+            111,
+            48000,
+            2,
+            "minptime=10;useinbandfec=1");
+        pc.addTrack(new MediaStreamTrack(opusFormat, trackStatus));
+
         pc.onicecandidate += OnIceCandidate;
         pc.onconnectionstatechange += OnPeerConnectionStateChanged;
         pc.OnVideoFrameReceived += OnPeerVideoFrameReceived;
+        pc.OnAudioFrameReceived += OnPeerAudioFrameReceived;
+        pc.OnAudioFormatsNegotiated += formats =>
+            IsAudioNegotiated = formats.Any(f => f.Codec == AudioCodecsEnum.OPUS);
         pc.OnReceiveReport += OnPeerReceiveReport;
         pc.ondatachannel += AttachDataChannelHandlers;
 
@@ -117,6 +134,11 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
                 "remotex-mouse",
                 new RTCDataChannelInit { ordered = false, maxRetransmits = 0 }).ConfigureAwait(false);
             AttachDataChannelHandlers(mouseDc);
+
+            RTCDataChannel fileDc = await pc.createDataChannel(
+                "remotex-file",
+                new RTCDataChannelInit { ordered = true }).ConfigureAwait(false);
+            AttachDataChannelHandlers(fileDc);
         }
 
         lock (_sync)
@@ -265,6 +287,27 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
         return ValueTask.CompletedTask;
     }
 
+    public ValueTask SendAudioPacketAsync(EncodedAudioPacket packet, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(packet);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (_disposed ||
+            _role != WebRtcPeerRole.HostSender ||
+            _peerConnection is not { IsClosed: false } pc ||
+            pc.connectionState != RTCPeerConnectionState.connected ||
+            !(IsAudioNegotiated || pc.HasAudio) ||
+            packet.Payload.IsEmpty)
+        {
+            return ValueTask.CompletedTask;
+        }
+
+        uint rtpUnits = Math.Clamp(packet.DurationRtpUnits, 120u, 2880u);
+        byte[] payload = packet.Payload.ToArray();
+        pc.SendAudio(rtpUnits, payload);
+        return ValueTask.CompletedTask;
+    }
+
     public ValueTask SendDataChannelMessageAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
         => SendDataChannelMessageAsync(payload, WebRtcDataChannelKind.ReliableOrdered, cancellationToken);
 
@@ -279,9 +322,12 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
             return ValueTask.CompletedTask;
         }
 
-        RTCDataChannel? target = channelKind == WebRtcDataChannelKind.LowLatencyUnordered
-            ? (_mouseChannel is { IsOpened: true } ? _mouseChannel : _controlChannel)
-            : _controlChannel;
+        RTCDataChannel? target = channelKind switch
+        {
+            WebRtcDataChannelKind.LowLatencyUnordered => _mouseChannel is { IsOpened: true } ? _mouseChannel : _controlChannel,
+            WebRtcDataChannelKind.BulkFileTransfer => _fileChannel is { IsOpened: true } ? _fileChannel : _controlChannel,
+            _ => _controlChannel
+        };
 
         if (target is not { IsOpened: true })
         {
@@ -289,8 +335,40 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
         }
 
         byte[] bytes = payload.ToArray();
-        target.send(bytes, 0, bytes.Length);
+        lock (_dcSendLock)
+        {
+            if (target is { IsOpened: true })
+            {
+                target.send(bytes, 0, bytes.Length);
+            }
+        }
         return ValueTask.CompletedTask;
+    }
+
+    public long GetFileChannelBufferedAmount()
+    {
+        RTCDataChannel? ch = _fileChannel ?? _controlChannel;
+        return ch is { IsOpened: true } ? (long)ch.bufferedAmount : 0;
+    }
+
+    public async Task WaitForFileChannelBelowWatermarkAsync(long maxBufferedBytes, CancellationToken cancellationToken = default)
+    {
+        long ceiling = Math.Max(64 * 1024, maxBufferedBytes);
+        while (!_disposed && !cancellationToken.IsCancellationRequested)
+        {
+            RTCDataChannel? ch = _fileChannel ?? _controlChannel;
+            if (ch is not { IsOpened: true })
+            {
+                return;
+            }
+
+            if ((long)ch.bufferedAmount < ceiling)
+            {
+                return;
+            }
+
+            await Task.Delay(2, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     public Task<WebRtcPeerStatistics> GetStatisticsAsync(CancellationToken cancellationToken = default)
@@ -468,6 +546,27 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
         VideoPacketReceived?.Invoke(this, packet);
     }
 
+    private void OnPeerAudioFrameReceived(EncodedAudioFrame frame)
+    {
+        if (_disposed || _role != WebRtcPeerRole.ViewerReceiver || frame?.EncodedAudio is not { Length: > 0 } payload)
+        {
+            return;
+        }
+
+        uint durationRtp = frame.DurationMilliSeconds > 0
+            ? frame.DurationMilliSeconds * 48u
+            : 960u;
+        int channels = frame.AudioFormat.ChannelCount > 0 ? frame.AudioFormat.ChannelCount : 2;
+        int sampleRate = frame.AudioFormat.ClockRate > 0 ? frame.AudioFormat.ClockRate : 48000;
+
+        AudioPacketReceived?.Invoke(this, new EncodedAudioPacket(
+            payload,
+            durationRtp,
+            sampleRate,
+            channels,
+            Stopwatch.GetTimestamp()));
+    }
+
     private void OnPeerReceiveReport(IPEndPoint remoteEndPoint, SDPMediaTypesEnum mediaType, RTCPCompoundPacket report)
     {
         if (mediaType != SDPMediaTypesEnum.video || report is null)
@@ -503,6 +602,7 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
     private void AttachDataChannelHandlers(RTCDataChannel dc)
     {
         bool isMouseChannel = string.Equals(dc.label, "remotex-mouse", StringComparison.OrdinalIgnoreCase);
+        bool isFileChannel = string.Equals(dc.label, "remotex-file", StringComparison.OrdinalIgnoreCase);
 
         lock (_sync)
         {
@@ -510,13 +610,26 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
             {
                 _mouseChannel = dc;
             }
+            else if (isFileChannel)
+            {
+                _fileChannel = dc;
+            }
             else
             {
                 _controlChannel = dc;
             }
         }
 
-        if (!isMouseChannel)
+        if (isFileChannel)
+        {
+            dc.onopen += () => FileChannelStateChanged?.Invoke(this, true);
+            dc.onclose += () => FileChannelStateChanged?.Invoke(this, false);
+            if (dc.IsOpened)
+            {
+                FileChannelStateChanged?.Invoke(this, true);
+            }
+        }
+        else if (!isMouseChannel)
         {
             dc.onopen += () => ControlChannelStateChanged?.Invoke(this, true);
             dc.onclose += () => ControlChannelStateChanged?.Invoke(this, false);
@@ -533,7 +646,7 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
                 return;
             }
 
-            if (!isMouseChannel && TryHandleLatencyProbe(dc, data))
+            if (!isMouseChannel && !isFileChannel && TryHandleLatencyProbe(dc, data))
             {
                 return;
             }
@@ -646,18 +759,22 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
         RTCPeerConnection? pc;
         RTCDataChannel? controlDc;
         RTCDataChannel? mouseDc;
+        RTCDataChannel? fileDc;
 
         lock (_sync)
         {
             pc = _peerConnection;
             controlDc = _controlChannel;
             mouseDc = _mouseChannel;
+            fileDc = _fileChannel;
             _peerConnection = null;
             _controlChannel = null;
             _mouseChannel = null;
+            _fileChannel = null;
             _pendingRemoteCandidates.Clear();
         }
 
+        try { fileDc?.close(); } catch { /* ignore */ }
         try { mouseDc?.close(); } catch { /* ignore */ }
         try { controlDc?.close(); } catch { /* ignore */ }
         try { pc?.Close("Session disposed."); } catch { /* ignore */ }

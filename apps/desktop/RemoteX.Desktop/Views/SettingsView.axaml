@@ -217,6 +217,55 @@
           </Grid>
         </StackPanel>
       </Border>
+
+      <!-- Session Sharing & Clipboard Policy (Milestone 5) -->
+      <Border Classes="card">
+        <StackPanel Spacing="16">
+          <TextBlock Classes="section-title" Text="Session Sharing Policies (Off by Default)" />
+
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="2">
+              <TextBlock FontWeight="Medium" Text="Permit Clipboard Sync Requests" />
+              <TextBlock Classes="muted" Text="Off by default. Requires explicit per-session Host authorization even when enabled." />
+            </StackPanel>
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding AllowClipboardSync}" OnContent="Allowed" OffContent="Blocked" />
+          </Grid>
+
+          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="2">
+              <TextBlock FontWeight="Medium" Text="Maximum Clipboard Text Size (KB)" />
+              <TextBlock Classes="muted" Text="Bounds UTF-8 clipboard payload per sync event (16 KB – 2048 KB)." />
+            </StackPanel>
+            <ComboBox Grid.Column="1" Classes="field"
+                      ItemsSource="{Binding ClipboardMaxKbOptions}"
+                      SelectedItem="{Binding MaxClipboardTextKb}" />
+          </Grid>
+
+          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="2">
+              <TextBlock FontWeight="Medium" Text="Maximum File Transfer Size (MB)" />
+              <TextBlock Classes="muted" Text="Rejects incoming or outgoing files larger than this limit (1 MB – 4096 MB)." />
+            </StackPanel>
+            <ComboBox Grid.Column="1" Classes="field"
+                      ItemsSource="{Binding FileTransferMaxMbOptions}"
+                      SelectedItem="{Binding MaxFileTransferSizeMb}" />
+          </Grid>
+
+          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="2">
+              <TextBlock FontWeight="Medium" Text="Permit Remote System Audio Requests" />
+              <TextBlock Classes="muted" Text="Off by default. Always requires explicit per-session host approval." />
+            </StackPanel>
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding AllowRemoteAudioSharing}" OnContent="Allowed" OffContent="Blocked" />
+          </Grid>
+        </StackPanel>
+      </Border>
     </StackPanel>
   </ScrollViewer>
 </UserControl>

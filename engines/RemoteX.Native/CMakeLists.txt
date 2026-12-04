@@ -20,6 +20,8 @@ if(WIN32)
     src/mf_h264_encoder.cpp
     src/mf_h264_decoder.cpp
     src/input_api.cpp
+    src/clipboard_api.cpp
+    src/wasapi_audio.cpp
   )
 
   target_include_directories(RemoteX.Native PUBLIC

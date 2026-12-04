@@ -19,6 +19,7 @@ using Xunit.Abstractions;
 
 namespace RemoteX.IntegrationTests;
 
+[Collection("WebRtcLiveStreaming")]
 public sealed class RemoteInputIntegrationTests
 {
     private readonly ITestOutputHelper _output;

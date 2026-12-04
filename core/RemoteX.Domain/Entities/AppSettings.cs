@@ -33,7 +33,13 @@ public sealed record AppSettings
     public string TurnUsername { get; init; } = string.Empty;
     public string TurnCredential { get; init; } = string.Empty;
 
-    public int SchemaVersion { get; init; } = 2;
+    // Advanced Session Features (Milestone 5 — always OFF by default; never auto-enable in new sessions)
+    public bool AllowClipboardSync { get; init; } = false;
+    public int MaxClipboardTextKb { get; init; } = 256;
+    public int MaxFileTransferSizeMb { get; init; } = 500;
+    public bool AllowRemoteAudioSharing { get; init; } = false;
+
+    public int SchemaVersion { get; init; } = 3;
 
     public static AppSettings CreateDefaults() => new();
 
@@ -50,6 +56,8 @@ public sealed record AppSettings
         LanSignalingPort = Math.Clamp(LanSignalingPort, 1024, 65535),
         StunServerUrl = (StunServerUrl ?? string.Empty).Trim(),
         TurnServerUrl = (TurnServerUrl ?? string.Empty).Trim(),
-        TurnUsername = (TurnUsername ?? string.Empty).Trim()
+        TurnUsername = (TurnUsername ?? string.Empty).Trim(),
+        MaxClipboardTextKb = Math.Clamp(MaxClipboardTextKb, 16, 2048),
+        MaxFileTransferSizeMb = Math.Clamp(MaxFileTransferSizeMb, 1, 4096)
     };
 }

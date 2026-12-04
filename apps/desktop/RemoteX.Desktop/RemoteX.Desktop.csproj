@@ -24,6 +24,7 @@
     <ProjectReference Include="..\..\..\engines\RemoteX.Input\RemoteX.Input.csproj" />
     <ProjectReference Include="..\..\..\engines\RemoteX.Codec\RemoteX.Codec.csproj" />
     <ProjectReference Include="..\..\..\engines\RemoteX.WebRTC\RemoteX.WebRTC.csproj" />
+    <ProjectReference Include="..\..\..\engines\RemoteX.Transfer\RemoteX.Transfer.csproj" />
   </ItemGroup>
 
   <ItemGroup>

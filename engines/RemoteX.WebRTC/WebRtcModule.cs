@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using RemoteX.Contracts.Engines;
 using RemoteX.Input.Windows;
+using RemoteX.Transfer;
 using RemoteX.WebRTC.Signaling;
 
 namespace RemoteX.WebRTC;
@@ -30,6 +31,7 @@ public static class WebRtcModule
     {
         services.AddSingleton(GetDescriptor());
         services.TryAddTransient<IInputInjector, WindowsInputInjector>();
+        services.AddRemoteXTransferModule();
         services.AddTransient<IWebRtcPeerTransport, SIPSorceryWebRtcPeerTransport>();
         services.AddSingleton<AuthenticatedLanSignalingServer>();
         services.AddTransient<StreamingSessionCoordinator>();

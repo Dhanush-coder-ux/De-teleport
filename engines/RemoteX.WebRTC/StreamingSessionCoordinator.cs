@@ -8,6 +8,9 @@ using RemoteX.Domain.Entities;
 using RemoteX.Domain.Enums;
 using RemoteX.Input.Protocol;
 using RemoteX.Input.Windows;
+using RemoteX.Transfer.Audio;
+using RemoteX.Transfer.Clipboard;
+using RemoteX.Transfer.Files;
 using RemoteX.WebRTC.Signaling;
 
 namespace RemoteX.WebRTC;
@@ -26,6 +29,9 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
     private readonly IVideoCodecFactory _codecFactory;
     private readonly IWebRtcPeerTransport _peerTransport;
     private readonly IInputInjector _inputInjector;
+    private readonly ClipboardSyncCoordinator _clipboardCoordinator;
+    private readonly FileTransferManager _fileTransferManager;
+    private readonly RemoteAudioCoordinator _audioCoordinator;
     private readonly ILogger<StreamingSessionCoordinator> _logger;
 
     private readonly CancellationTokenSource _cts = new();
@@ -45,11 +51,17 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
     private Channel<EncodedVideoPacket>? _decodeQueue;
     private Channel<RemoteMouseMoveEvent>? _hostMouseQueue;
     private Channel<RemoteInputEnvelope>? _hostDiscreteInputQueue;
+    private Channel<ReadOnlyMemory<byte>>? _clipboardInboundQueue;
+    private Channel<ReadOnlyMemory<byte>>? _fileTransferInboundQueue;
+    private Channel<ReadOnlyMemory<byte>>? _audioInboundQueue;
 
     private Task? _pipelineTask;
     private Task? _telemetryTask;
     private Task? _hostMouseLoopTask;
     private Task? _hostDiscreteLoopTask;
+    private Task? _clipboardLoopTask;
+    private Task? _fileTransferLoopTask;
+    private Task? _audioLoopTask;
 
     private Guid _sessionId;
     private MonitorDescriptor? _currentTargetMonitor;
@@ -106,6 +118,9 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         IVideoCodecFactory codecFactory,
         IWebRtcPeerTransport peerTransport,
         IInputInjector inputInjector,
+        ClipboardSyncCoordinator clipboardCoordinator,
+        FileTransferManager fileTransferManager,
+        RemoteAudioCoordinator audioCoordinator,
         ILogger<StreamingSessionCoordinator> logger)
     {
         _captureService = captureService ?? throw new ArgumentNullException(nameof(captureService));
@@ -113,13 +128,28 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         _codecFactory = codecFactory ?? throw new ArgumentNullException(nameof(codecFactory));
         _peerTransport = peerTransport ?? throw new ArgumentNullException(nameof(peerTransport));
         _inputInjector = inputInjector ?? throw new ArgumentNullException(nameof(inputInjector));
+        _clipboardCoordinator = clipboardCoordinator ?? throw new ArgumentNullException(nameof(clipboardCoordinator));
+        _fileTransferManager = fileTransferManager ?? throw new ArgumentNullException(nameof(fileTransferManager));
+        _audioCoordinator = audioCoordinator ?? throw new ArgumentNullException(nameof(audioCoordinator));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+
+        _clipboardCoordinator.PermissionStateChanged += (s, e) => ClipboardPermissionStateChanged?.Invoke(this, e);
+        _clipboardCoordinator.PermissionRequested += (s, reason) => ClipboardPermissionRequested?.Invoke(this, reason);
+        _clipboardCoordinator.RemoteClipboardApplied += (s, hashPrefix) => RemoteClipboardApplied?.Invoke(this, hashPrefix);
+        _fileTransferManager.IncomingFileOfferReceived += (s, e) => IncomingFileOfferReceived?.Invoke(this, e);
+        _fileTransferManager.TransferProgressChanged += (s, e) => FileTransferProgressChanged?.Invoke(this, e);
+        _audioCoordinator.PermissionStateChanged += (s, e) => AudioPermissionStateChanged?.Invoke(this, e);
+        _audioCoordinator.PermissionRequested += (s, reason) => AudioPermissionRequested?.Invoke(this, reason);
     }
 
     public bool IsStreaming { get; private set; }
     public WebRtcPeerRole Role { get; private set; }
     public Guid SessionId => _sessionId;
     public RemoteControlPermissionState ControlPermissionState { get; private set; } = RemoteControlPermissionState.Disabled;
+    public ClipboardSyncState ClipboardPermissionState => _clipboardCoordinator.PermissionState;
+    public RemoteAudioShareState AudioPermissionState => _audioCoordinator.PermissionState;
+    public bool IsAudioMuted => _audioCoordinator.IsMuted;
+    public double AudioVolume => _audioCoordinator.Volume;
     public MonitorDescriptor? ActiveTargetMonitor => _currentTargetMonitor;
     public IReadOnlyList<MonitorDescriptor> RemoteMonitors => _remoteMonitors;
     public string ActiveRemoteMonitorId => _activeRemoteMonitorId;
@@ -138,10 +168,70 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
     public event EventHandler<WebRtcConnectionState>? ConnectionStateChanged;
     public event EventHandler<RemoteControlPermissionStateChangedEventArgs>? ControlPermissionStateChanged;
     public event EventHandler<string>? ControlPermissionRequested;
+    public event EventHandler<ClipboardSyncStateChangedEventArgs>? ClipboardPermissionStateChanged;
+    public event EventHandler<string>? ClipboardPermissionRequested;
+    public event EventHandler<string>? RemoteClipboardApplied;
+    public event EventHandler<RemoteAudioStateChangedEventArgs>? AudioPermissionStateChanged;
+    public event EventHandler<string>? AudioPermissionRequested;
+    public event EventHandler<IncomingFileOfferEventArgs>? IncomingFileOfferReceived;
+    public event EventHandler<FileTransferProgress>? FileTransferProgressChanged;
     public event EventHandler<(IReadOnlyList<MonitorDescriptor> Monitors, string ActiveMonitorId)>? RemoteMonitorsUpdated;
+    public event EventHandler<(IReadOnlyList<MonitorDescriptor> Monitors, string ActiveMonitorId)>? HostMonitorsUpdated;
     public event EventHandler<string>? InputErrorOccurred;
 
     public InputInjectionMetrics GetInputMetrics() => _inputInjector.GetMetrics();
+    public ClipboardSyncMetrics GetClipboardMetrics() => _clipboardCoordinator.GetMetrics();
+    public AudioSyncMetrics GetAudioMetrics() => _audioCoordinator.GetMetrics();
+    public FileTransferMetrics GetFileTransferMetrics() => _fileTransferManager.GetMetrics();
+    public IReadOnlyList<FileTransferProgress> GetFileTransfersSnapshot() => _fileTransferManager.GetTransfersSnapshot();
+
+    public Task<Guid> OfferFileAsync(string localFilePath, CancellationToken cancellationToken = default)
+        => _fileTransferManager.OfferFileAsync(localFilePath, cancellationToken);
+
+    public Task AcceptFileTransferAsync(Guid transferId, string destinationPath, bool overwrite = false, CancellationToken cancellationToken = default)
+        => _fileTransferManager.AcceptFileAsync(transferId, destinationPath, overwrite, cancellationToken);
+
+    public Task RejectFileTransferAsync(Guid transferId, string reason = "Rejected by recipient.", CancellationToken cancellationToken = default)
+        => _fileTransferManager.RejectFileAsync(transferId, reason, cancellationToken);
+
+    public Task PauseFileTransferAsync(Guid transferId, CancellationToken cancellationToken = default)
+        => _fileTransferManager.PauseTransferAsync(transferId, cancellationToken);
+
+    public Task ResumeFileTransferAsync(Guid transferId, CancellationToken cancellationToken = default)
+        => _fileTransferManager.ResumeTransferAsync(transferId, cancellationToken);
+
+    public Task CancelFileTransferAsync(Guid transferId, string reason = "Cancelled by user.", CancellationToken cancellationToken = default)
+        => _fileTransferManager.CancelTransferAsync(transferId, reason, cancellationToken);
+
+    public Task RequestClipboardSyncAsync(CancellationToken cancellationToken = default)
+        => _clipboardCoordinator.RequestRemoteSyncAsync(cancellationToken);
+
+    public Task GrantClipboardSyncAsync(string reason = "Explicitly approved by host.", CancellationToken cancellationToken = default)
+        => _clipboardCoordinator.GrantSyncAsync(reason, cancellationToken);
+
+    public Task DenyClipboardSyncAsync(string reason = "Clipboard sync denied by host.", CancellationToken cancellationToken = default)
+        => _clipboardCoordinator.DenySyncAsync(reason, cancellationToken);
+
+    public Task RevokeClipboardSyncAsync(string reason = "Clipboard synchronization stopped.", CancellationToken cancellationToken = default)
+        => _clipboardCoordinator.RevokeSyncAsync(reason, cancellationToken);
+
+    public Task SetLocalClipboardPausedAsync(bool paused, CancellationToken cancellationToken = default)
+        => _clipboardCoordinator.SetLocalPauseAsync(paused, cancellationToken);
+
+    public Task RequestAudioAsync(CancellationToken cancellationToken = default)
+        => _audioCoordinator.RequestAudioAsync(cancellationToken);
+
+    public Task GrantAudioAsync(string reason = "Explicitly allowed by host.", CancellationToken cancellationToken = default)
+        => _audioCoordinator.GrantAudioAsync(reason, cancellationToken);
+
+    public Task DenyAudioAsync(string reason = "Remote system audio denied by host.", CancellationToken cancellationToken = default)
+        => _audioCoordinator.DenyAudioAsync(reason, cancellationToken);
+
+    public Task RevokeAudioAsync(string reason = "Remote system audio stopped.", CancellationToken cancellationToken = default)
+        => _audioCoordinator.RevokeAudioAsync(reason, cancellationToken);
+
+    public void SetAudioMuted(bool muted) => _audioCoordinator.SetMuted(muted);
+    public void SetAudioVolume(double volume) => _audioCoordinator.SetVolume(volume);
 
     public async Task StartHostStreamingAsync(
         ConnectionSession approvedSession,
@@ -152,7 +242,10 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         VideoQualityPreset qualityPreset,
         IReadOnlyList<IceServerConfiguration> iceServers,
         bool suppressCpuCaptureReadback = true,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int maxClipboardTextBytes = 256 * 1024,
+        long maxFileTransferBytes = 500L * 1024 * 1024,
+        string? fileTransferStagingRoot = null)
     {
         ArgumentNullException.ThrowIfNull(approvedSession);
         ArgumentNullException.ThrowIfNull(signaling);
@@ -173,6 +266,9 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         _suppressCpuCaptureReadback = suppressCpuCaptureReadback;
         _inputValidator = new RemoteInputSessionValidator(_sessionId);
         SetPermissionState(RemoteControlPermissionState.Disabled, "Remote control disabled by default at session start.");
+        InitializeClipboardSession(isHostRole: true, maxClipboardTextBytes);
+        InitializeFileTransferSession(maxFileTransferBytes, fileTransferStagingRoot);
+        InitializeAudioSession(isHostRole: true);
 
         _abr = new AdaptiveBitrateController(preferredResolution, preferredFps, qualityPreset);
         (int encodeWidth, int encodeHeight) = ResolveTargetDimensions(targetMonitor.Width, targetMonitor.Height, preferredResolution);
@@ -235,7 +331,10 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         ConnectionSession approvedSession,
         LanSignalingSession signaling,
         IReadOnlyList<IceServerConfiguration> iceServers,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int maxClipboardTextBytes = 256 * 1024,
+        long maxFileTransferBytes = 500L * 1024 * 1024,
+        string? fileTransferStagingRoot = null)
     {
         ArgumentNullException.ThrowIfNull(approvedSession);
         ArgumentNullException.ThrowIfNull(signaling);
@@ -250,6 +349,9 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         _signaling = signaling;
         _inputValidator = new RemoteInputSessionValidator(_sessionId);
         SetPermissionState(RemoteControlPermissionState.Disabled, "View-only mode until host grants remote control.");
+        InitializeClipboardSession(isHostRole: false, maxClipboardTextBytes);
+        InitializeFileTransferSession(maxFileTransferBytes, fileTransferStagingRoot);
+        InitializeAudioSession(isHostRole: false);
 
         await _peerTransport.InitializeAsync(iceServers, WebRtcPeerRole.ViewerReceiver, cancellationToken).ConfigureAwait(false);
         WireTransportEvents();
@@ -283,6 +385,15 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         await _captureGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (_captureSession is not null &&
+                _currentTargetMonitor is not null &&
+                string.Equals(_currentTargetMonitor.MonitorId, newMonitor.MonitorId, StringComparison.OrdinalIgnoreCase) &&
+                _currentTargetMonitor.Width == newMonitor.Width &&
+                _currentTargetMonitor.Height == newMonitor.Height)
+            {
+                return;
+            }
+
             await StopCaptureSessionOnlyAsync().ConfigureAwait(false);
             _currentTargetMonitor = newMonitor;
             (int encodeWidth, int encodeHeight) = ResolveTargetDimensions(newMonitor.Width, newMonitor.Height, _preferredResolution);
@@ -322,9 +433,58 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
             _captureGate.Release();
         }
 
-        await SendMonitorSyncToViewerAsync(cancellationToken).ConfigureAwait(false);
+        HostMonitorsUpdated?.Invoke(this, (_hostMonitors, newMonitor.MonitorId));
+        await SendMonitorSyncToViewerAsync(cancellationToken, skipReenumerate: true).ConfigureAwait(false);
         _logger.LogInformation("Switched host capture & input monitor to {MonitorId} ({Width}x{Height})",
             newMonitor.MonitorId, newMonitor.Width, newMonitor.Height);
+    }
+
+    public async Task RefreshHostMonitorsAsync(CancellationToken cancellationToken = default)
+    {
+        if (Role != WebRtcPeerRole.HostSender || _disposed != 0)
+        {
+            return;
+        }
+
+        MonitorDescriptor? fallbackMonitor = null;
+        await _captureGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            IReadOnlyList<MonitorDescriptor> latest = await _monitorProvider.GetMonitorsAsync(cancellationToken).ConfigureAwait(false);
+            if (latest.Count == 0)
+            {
+                return;
+            }
+
+            _hostMonitors = latest;
+            MonitorDescriptor? matchingCurrent = _currentTargetMonitor is not null
+                ? latest.FirstOrDefault(m => string.Equals(m.MonitorId, _currentTargetMonitor.MonitorId, StringComparison.OrdinalIgnoreCase))
+                : null;
+
+            if (matchingCurrent is null)
+            {
+                fallbackMonitor = latest.FirstOrDefault(m => m.IsPrimary) ?? latest[0];
+            }
+            else
+            {
+                _currentTargetMonitor = matchingCurrent;
+                _inputInjector.SetMonitorLayout(_hostMonitors, matchingCurrent);
+            }
+        }
+        finally
+        {
+            _captureGate.Release();
+        }
+
+        if (fallbackMonitor is not null)
+        {
+            await SwitchHostMonitorAsync(fallbackMonitor, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        string activeId = _currentTargetMonitor?.MonitorId ?? _hostMonitors[0].MonitorId;
+        HostMonitorsUpdated?.Invoke(this, (_hostMonitors, activeId));
+        await SendMonitorSyncToViewerAsync(cancellationToken, skipReenumerate: true).ConfigureAwait(false);
     }
 
     public async Task UpdateStreamQualityAsync(
@@ -494,14 +654,29 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
     public ValueTask SendSelectMonitorAsync(string monitorId, CancellationToken cancellationToken = default)
     {
         if (Role != WebRtcPeerRole.ViewerReceiver || _sessionId == Guid.Empty ||
-            string.IsNullOrWhiteSpace(monitorId) || !_peerTransport.IsControlChannelOpen)
+            string.IsNullOrWhiteSpace(monitorId) || !_peerTransport.IsControlChannelOpen ||
+            string.Equals(_activeRemoteMonitorId, monitorId, StringComparison.OrdinalIgnoreCase))
+        {
+            return ValueTask.CompletedTask;
+        }
+
+        _activeRemoteMonitorId = monitorId;
+        ulong seq = NextControlSequence();
+        byte[] payload = RemoteInputProtocol.EncodeControlSignal(
+            RemoteInputMessageType.SelectMonitor, _sessionId, seq, monitorId);
+        return _peerTransport.SendDataChannelMessageAsync(payload, WebRtcDataChannelKind.ReliableOrdered, cancellationToken);
+    }
+
+    public ValueTask SendRequestMonitorSyncAsync(CancellationToken cancellationToken = default)
+    {
+        if (Role != WebRtcPeerRole.ViewerReceiver || _sessionId == Guid.Empty || !_peerTransport.IsControlChannelOpen)
         {
             return ValueTask.CompletedTask;
         }
 
         ulong seq = NextControlSequence();
         byte[] payload = RemoteInputProtocol.EncodeControlSignal(
-            RemoteInputMessageType.SelectMonitor, _sessionId, seq, monitorId);
+            RemoteInputMessageType.RequestMonitorSync, _sessionId, seq, "Refresh displays");
         return _peerTransport.SendDataChannelMessageAsync(payload, WebRtcDataChannelKind.ReliableOrdered, cancellationToken);
     }
 
@@ -588,25 +763,28 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         return _peerTransport.SendDataChannelMessageAsync(payload, WebRtcDataChannelKind.ReliableOrdered, ct);
     }
 
-    private async Task SendMonitorSyncToViewerAsync(CancellationToken ct)
+    private async Task SendMonitorSyncToViewerAsync(CancellationToken ct, bool skipReenumerate = false)
     {
         if (Role != WebRtcPeerRole.HostSender || !_peerTransport.IsControlChannelOpen || _hostMonitors.Count == 0)
         {
             return;
         }
 
-        try
+        if (!skipReenumerate)
         {
-            IReadOnlyList<MonitorDescriptor> latest = await _monitorProvider.GetMonitorsAsync(ct).ConfigureAwait(false);
-            if (latest.Count > 0)
+            try
             {
-                _hostMonitors = latest;
-                _inputInjector.SetMonitorLayout(_hostMonitors, _currentTargetMonitor);
+                IReadOnlyList<MonitorDescriptor> latest = await _monitorProvider.GetMonitorsAsync(ct).ConfigureAwait(false);
+                if (latest.Count > 0)
+                {
+                    _hostMonitors = latest;
+                    _inputInjector.SetMonitorLayout(_hostMonitors, _currentTargetMonitor);
+                }
             }
-        }
-        catch
-        {
-            // Keep existing enumerated monitors on transient failure
+            catch
+            {
+                // Keep existing enumerated monitors on transient failure
+            }
         }
 
         string activeId = _currentTargetMonitor?.MonitorId ?? _hostMonitors[0].MonitorId;
@@ -631,9 +809,20 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
             {
                 _inputInjector.RevokeSession(_sessionId, $"WebRTC state changed to {state}");
                 SetPermissionState(RemoteControlPermissionState.Disabled, $"Remote control disabled ({state}).");
+                _clipboardCoordinator.RevokeImmediately($"WebRTC state changed to {state}");
+                _fileTransferManager.RevokeAllAndCleanup($"WebRTC state changed to {state}");
+                _audioCoordinator.RevokeImmediately($"WebRTC state changed to {state}");
             }
 
             ConnectionStateChanged?.Invoke(this, state);
+        };
+
+        _peerTransport.FileChannelStateChanged += (_, isOpen) =>
+        {
+            if (!isOpen)
+            {
+                _fileTransferManager.RevokeAllAndCleanup("File transfer DataChannel closed.");
+            }
         };
 
         _peerTransport.ControlChannelStateChanged += async (_, isOpen) =>
@@ -657,15 +846,41 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
             else if (!isOpen)
             {
                 _inputInjector.RevokeSession(_sessionId, "Control DataChannel closed.");
+                _clipboardCoordinator.RevokeImmediately("Control DataChannel closed.");
+                _audioCoordinator.RevokeImmediately("Control DataChannel closed.");
             }
         };
 
+        _peerTransport.AudioPacketReceived += OnViewerAudioPacketReceived;
         _peerTransport.DataChannelMessageReceived += OnDataChannelMessageReceived;
     }
 
     private void OnDataChannelMessageReceived(object? sender, ReadOnlyMemory<byte> rawPayload)
     {
-        if (_disposed != 0 || !RemoteInputProtocol.IsInputPacket(rawPayload.Span))
+        if (_disposed != 0)
+        {
+            return;
+        }
+
+        if (ClipboardProtocol.IsClipboardPacket(rawPayload.Span))
+        {
+            _clipboardInboundQueue?.Writer.TryWrite(rawPayload.ToArray());
+            return;
+        }
+
+        if (FileTransferProtocol.IsFileTransferPacket(rawPayload.Span))
+        {
+            _fileTransferInboundQueue?.Writer.TryWrite(rawPayload.ToArray());
+            return;
+        }
+
+        if (AudioProtocol.IsAudioControlPacket(rawPayload.Span))
+        {
+            _audioInboundQueue?.Writer.TryWrite(rawPayload.ToArray());
+            return;
+        }
+
+        if (!RemoteInputProtocol.IsInputPacket(rawPayload.Span))
         {
             return;
         }
@@ -730,11 +945,16 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                 {
                     MonitorDescriptor? target = _hostMonitors.FirstOrDefault(m =>
                         string.Equals(m.MonitorId, env.TextPayload, StringComparison.OrdinalIgnoreCase));
-                    if (target is not null)
+                    if (target is not null &&
+                        !string.Equals(_currentTargetMonitor?.MonitorId, target.MonitorId, StringComparison.OrdinalIgnoreCase))
                     {
                         _ = Task.Run(() => SwitchHostMonitorAsync(target, _cts.Token), _cts.Token);
                     }
                 }
+                break;
+
+            case RemoteInputMessageType.RequestMonitorSync:
+                _ = Task.Run(() => RefreshHostMonitorsAsync(_cts.Token), _cts.Token);
                 break;
 
             case RemoteInputMessageType.MouseMove:
@@ -783,6 +1003,141 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                 _activeRemoteMonitorId = env.ActiveMonitorId ?? string.Empty;
                 RemoteMonitorsUpdated?.Invoke(this, (_remoteMonitors, _activeRemoteMonitorId));
                 break;
+        }
+    }
+
+    private void InitializeClipboardSession(bool isHostRole, int maxClipboardTextBytes)
+    {
+        _clipboardCoordinator.BindSession(
+            _sessionId,
+            isHostRole,
+            maxClipboardTextBytes,
+            (bytes, ct) => _peerTransport.SendDataChannelMessageAsync(bytes, WebRtcDataChannelKind.ReliableOrdered, ct));
+
+        _clipboardInboundQueue = Channel.CreateBounded<ReadOnlyMemory<byte>>(
+            new BoundedChannelOptions(128) { FullMode = BoundedChannelFullMode.DropWrite });
+        _clipboardLoopTask = Task.Run(() => RunClipboardInboundLoopAsync(_cts.Token), _cts.Token);
+    }
+
+    private void InitializeFileTransferSession(long maxFileTransferBytes, string? stagingRoot)
+    {
+        string root = string.IsNullOrWhiteSpace(stagingRoot)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteX")
+            : stagingRoot;
+
+        _fileTransferManager.BindSession(
+            _sessionId,
+            root,
+            maxFileTransferBytes,
+            (bytes, ct) => _peerTransport.SendDataChannelMessageAsync(bytes, WebRtcDataChannelKind.BulkFileTransfer, ct),
+            (watermark, ct) => _peerTransport.WaitForFileChannelBelowWatermarkAsync(watermark, ct));
+
+        _fileTransferInboundQueue = Channel.CreateUnbounded<ReadOnlyMemory<byte>>(
+            new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+        _fileTransferLoopTask = Task.Run(() => RunFileTransferInboundLoopAsync(_cts.Token), _cts.Token);
+    }
+
+    private async Task RunFileTransferInboundLoopAsync(CancellationToken ct)
+    {
+        if (_fileTransferInboundQueue is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await foreach (ReadOnlyMemory<byte> raw in _fileTransferInboundQueue.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            {
+                try
+                {
+                    await _fileTransferManager.HandleIncomingPacketAsync(raw, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning(ex, "Error processing inbound file transfer packet.");
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected on shutdown
+        }
+    }
+
+    private void InitializeAudioSession(bool isHostRole)
+    {
+        _audioCoordinator.BindSession(
+            _sessionId,
+            isHostRole,
+            (bytes, ct) => _peerTransport.SendDataChannelMessageAsync(bytes, WebRtcDataChannelKind.ReliableOrdered, ct),
+            (pkt, ct) => _peerTransport.SendAudioPacketAsync(pkt, ct));
+
+        _audioInboundQueue = Channel.CreateBounded<ReadOnlyMemory<byte>>(
+            new BoundedChannelOptions(128) { FullMode = BoundedChannelFullMode.DropWrite });
+        _audioLoopTask = Task.Run(() => RunAudioInboundLoopAsync(_cts.Token), _cts.Token);
+    }
+
+    private async Task RunAudioInboundLoopAsync(CancellationToken ct)
+    {
+        if (_audioInboundQueue is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await foreach (ReadOnlyMemory<byte> raw in _audioInboundQueue.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            {
+                try
+                {
+                    await _audioCoordinator.HandleIncomingControlPacketAsync(raw, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning(ex, "Error processing inbound audio control packet.");
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected on shutdown
+        }
+    }
+
+    private void OnViewerAudioPacketReceived(object? sender, EncodedAudioPacket packet)
+    {
+        if (_disposed != 0)
+        {
+            return;
+        }
+
+        _audioCoordinator.HandleIncomingAudioPacket(packet);
+    }
+
+    private async Task RunClipboardInboundLoopAsync(CancellationToken ct)
+    {
+        if (_clipboardInboundQueue is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await foreach (ReadOnlyMemory<byte> raw in _clipboardInboundQueue.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            {
+                try
+                {
+                    await _clipboardCoordinator.HandleIncomingPacketAsync(raw, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning(ex, "Error processing inbound clipboard sync packet.");
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected on shutdown
         }
     }
 
@@ -1391,8 +1746,11 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         IsStreaming = false;
         ControlPermissionState = RemoteControlPermissionState.Disabled;
 
-        // Immediately revoke session and release all held remote keys & mouse buttons before teardown
+        // Immediately revoke session, clipboard sync, file transfers, audio, and release held remote inputs before teardown
         _inputInjector.RevokeSession(_sessionId, "Streaming coordinator disposing.");
+        _clipboardCoordinator.RevokeImmediately("Streaming coordinator disposing.");
+        _fileTransferManager.RevokeAllAndCleanup("Streaming coordinator disposing.");
+        _audioCoordinator.RevokeImmediately("Streaming coordinator disposing.");
         await _inputInjector.DisposeAsync().ConfigureAwait(false);
 
         _cts.Cancel();
@@ -1404,11 +1762,21 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         _decodeQueue?.Writer.TryComplete();
         _hostMouseQueue?.Writer.TryComplete();
         _hostDiscreteInputQueue?.Writer.TryComplete();
+        _clipboardInboundQueue?.Writer.TryComplete();
+        _fileTransferInboundQueue?.Writer.TryComplete();
+        _audioInboundQueue?.Writer.TryComplete();
 
         if (_pipelineTask is not null) { try { await _pipelineTask.ConfigureAwait(false); } catch { /* ignore */ } }
         if (_telemetryTask is not null) { try { await _telemetryTask.ConfigureAwait(false); } catch { /* ignore */ } }
         if (_hostMouseLoopTask is not null) { try { await _hostMouseLoopTask.ConfigureAwait(false); } catch { /* ignore */ } }
         if (_hostDiscreteLoopTask is not null) { try { await _hostDiscreteLoopTask.ConfigureAwait(false); } catch { /* ignore */ } }
+        if (_clipboardLoopTask is not null) { try { await _clipboardLoopTask.ConfigureAwait(false); } catch { /* ignore */ } }
+        if (_fileTransferLoopTask is not null) { try { await _fileTransferLoopTask.ConfigureAwait(false); } catch { /* ignore */ } }
+        if (_audioLoopTask is not null) { try { await _audioLoopTask.ConfigureAwait(false); } catch { /* ignore */ } }
+
+        await _clipboardCoordinator.DisposeAsync().ConfigureAwait(false);
+        await _fileTransferManager.DisposeAsync().ConfigureAwait(false);
+        await _audioCoordinator.DisposeAsync().ConfigureAwait(false);
 
         if (_encoder is not null)
         {

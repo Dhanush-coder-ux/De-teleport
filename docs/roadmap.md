@@ -27,11 +27,14 @@
 - [x] Authenticated TLS LAN signaling (`AuthenticatedLanSignalingServer` / `Client`) enforcing explicit host consent
 - [x] Live WebRTC streaming UI & telemetry inside `SessionViewer` + STUN/TURN settings
 
-## Milestone 4: Remote Input
-- [ ] Authorized Windows `SendInput` injector behind `IInputInjector` with coordinate scaling & modifier key mapping
+## Milestone 4: Remote Input — **Completed (Windows)**
+- [x] Authorized Windows `SendInput` injector behind `IInputInjector` with coordinate scaling & modifier key mapping
 
-## Milestone 5: Advanced Features
-- [ ] Clipboard sync, authenticated file transfer (size/path restrictions), remote audio, multi-monitor switching
+## Milestone 5: Advanced Features — **Completed (Windows)**
+- [x] Phase 5A: Default-off per-session authorized bidirectional UTF-8 clipboard sync (`AddClipboardFormatListener`, SHA-256 loop guard)
+- [x] Phase 5B: Secure bidirectional file transfer over ordered `"remotex-file"` DataChannel (`RXFT`, size limits, safe filenames, pause/resume, SHA-256 verification)
+- [x] Phase 5C: Default-off per-session authorized remote system audio streaming (`WASAPI` loopback + Opus 48 kHz RTP + local mute/volume)
+- [x] Phase 5D: Dynamic multi-monitor switching (`MonitorSync` / `SelectMonitor` / `RequestMonitorSync`, hot-plug refresh, loop-free UI sync, mixed-resolution encoder reconfiguration)
 
 ## Milestone 6: Backend & Relay Infrastructure
 - [ ] FastAPI signaling server, PostgreSQL + Alembic, Redis presence, `coturn` STUN/TURN deployment
@@ -43,6 +46,4 @@
 - [ ] Installers, code signing, auto-updater, privacy-preserving diagnostics, security audit
 
 ## Known Milestone 1 Limitations
-- Uses `MockConnectionService` for local connection workflow simulation; no network sockets, signaling server, or video frame streaming yet.
-- Minimize-to-tray preference is persisted and window minimize is wired, while native OS system tray icon integration is deferred to Milestone 2/8.
-- Multi-monitor selector in the Session Viewer is a placeholder until Milestone 5.
+- Minimize-to-tray preference is persisted and window minimize is wired, while native OS system tray icon integration is deferred to Milestone 8.

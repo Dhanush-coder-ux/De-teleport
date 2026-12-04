@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using RemoteX.Codec.Audio;
 using RemoteX.Codec.Windows;
 using RemoteX.Contracts.Engines;
 
@@ -42,6 +43,7 @@ public static class CodecModule
     public static IServiceCollection AddRemoteXCodecModule(this IServiceCollection services)
     {
         services.AddSingleton(GetPlannedCodecInfo());
+        services.AddTransient<IAudioCodec, OpusAudioCodec>();
         if (OperatingSystem.IsWindows())
         {
             services.AddSingleton<IVideoCodecFactory, WindowsVideoCodecFactory>();

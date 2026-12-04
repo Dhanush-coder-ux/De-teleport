@@ -42,7 +42,8 @@ public sealed record WebRtcPeerStatistics(
 public enum WebRtcDataChannelKind
 {
     ReliableOrdered = 0,
-    LowLatencyUnordered = 1
+    LowLatencyUnordered = 1,
+    BulkFileTransfer = 2
 }
 
 /// <summary>
@@ -55,13 +56,17 @@ public interface IWebRtcPeerTransport : IAsyncDisposable
     bool IsConnected { get; }
     WebRtcConnectionState ConnectionState { get; }
     bool IsControlChannelOpen { get; }
+    bool IsFileChannelOpen { get; }
+    bool IsAudioNegotiated { get; }
 
     event EventHandler<IceCandidateInfo>? LocalIceCandidateGenerated;
     event EventHandler<WebRtcConnectionState>? ConnectionStateChanged;
     event EventHandler<EncodedVideoPacket>? VideoPacketReceived;
+    event EventHandler<EncodedAudioPacket>? AudioPacketReceived;
     event EventHandler? KeyFrameRequested;
     event EventHandler<ReadOnlyMemory<byte>>? DataChannelMessageReceived;
     event EventHandler<bool>? ControlChannelStateChanged;
+    event EventHandler<bool>? FileChannelStateChanged;
 
     Task InitializeAsync(
         IReadOnlyList<IceServerConfiguration> iceServers,
@@ -73,10 +78,13 @@ public interface IWebRtcPeerTransport : IAsyncDisposable
     Task SetRemoteAnswerSdpAsync(string remoteAnswerSdp, CancellationToken cancellationToken = default);
     Task AddIceCandidateAsync(string candidate, string sdpMid, int sdpMLineIndex, CancellationToken cancellationToken = default);
     ValueTask SendVideoPacketAsync(EncodedVideoPacket packet, CancellationToken cancellationToken = default);
+    ValueTask SendAudioPacketAsync(EncodedAudioPacket packet, CancellationToken cancellationToken = default);
     ValueTask SendDataChannelMessageAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default);
     ValueTask SendDataChannelMessageAsync(
         ReadOnlyMemory<byte> payload,
         WebRtcDataChannelKind channelKind,
         CancellationToken cancellationToken = default);
     Task<WebRtcPeerStatistics> GetStatisticsAsync(CancellationToken cancellationToken = default);
+    long GetFileChannelBufferedAmount();
+    Task WaitForFileChannelBelowWatermarkAsync(long maxBufferedBytes, CancellationToken cancellationToken = default);
 }

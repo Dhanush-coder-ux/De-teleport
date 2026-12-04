@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using RemoteX.Capture.Audio;
 using RemoteX.Capture.Fallback;
 using RemoteX.Capture.Windows;
 using RemoteX.Contracts.Engines;
@@ -45,11 +46,15 @@ public static class CaptureModule
             services.AddSingleton<WindowsMonitorProvider>();
             services.AddSingleton<IMonitorProvider>(sp => sp.GetRequiredService<WindowsMonitorProvider>());
             services.AddSingleton<IScreenCaptureService, WindowsScreenCaptureService>();
+            services.AddTransient<IAudioCaptureService, WindowsAudioCaptureService>();
+            services.AddTransient<IAudioPlaybackService, WindowsAudioPlaybackService>();
         }
         else
         {
             services.AddSingleton<IMonitorProvider, UnsupportedPlatformMonitorProvider>();
             services.AddSingleton<IScreenCaptureService, UnsupportedPlatformScreenCaptureService>();
+            services.AddTransient<IAudioCaptureService, UnsupportedAudioCaptureService>();
+            services.AddTransient<IAudioPlaybackService, UnsupportedAudioPlaybackService>();
         }
 
         return services;

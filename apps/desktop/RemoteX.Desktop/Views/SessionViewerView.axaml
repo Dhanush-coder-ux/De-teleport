@@ -23,6 +23,18 @@
                        Foreground="{DynamicResource WarningBrush}"
                        Text="{Binding ControlStatusLabel}" />
           </Border>
+          <Border Classes="badge"
+                  IsVisible="{Binding HasStreamingChannel}"
+                  Background="{DynamicResource SurfaceSecondaryBrush}">
+            <TextBlock FontSize="12" FontWeight="SemiBold"
+                       Text="{Binding ClipboardStatusLabel}" />
+          </Border>
+          <Border Classes="badge"
+                  IsVisible="{Binding HasStreamingChannel}"
+                  Background="{DynamicResource SurfaceSecondaryBrush}">
+            <TextBlock FontSize="12" FontWeight="SemiBold"
+                       Text="{Binding AudioStatusLabel}" />
+          </Border>
           <StackPanel Spacing="1">
             <TextBlock FontWeight="SemiBold" Text="{Binding RemoteDisplayName}" />
             <TextBlock Classes="muted" Text="{Binding RemoteDeviceId}" />
@@ -37,6 +49,17 @@
                     IsEnabled="{Binding CanSelectMonitor}"
                     ItemsSource="{Binding MonitorOptions}"
                     SelectedItem="{Binding SelectedMonitor}" />
+          <Border Classes="badge"
+                  IsVisible="{Binding HasMultipleMonitors}"
+                  Background="{DynamicResource SurfaceSecondaryBrush}">
+            <TextBlock FontSize="11.5" FontWeight="SemiBold"
+                       Text="{Binding ActiveMonitorPositionLabel}" />
+          </Border>
+          <Button Classes="secondary"
+                  IsVisible="{Binding HasMultipleMonitors}"
+                  Command="{Binding CycleMonitorCommand}"
+                  ToolTip.Tip="Switch to next monitor (Ctrl+Alt+M)"
+                  Content="Next Display" />
           <Button Classes="subtle"
                   ToolTip.Tip="Refresh displays"
                   IsEnabled="{Binding IsCapturing, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
@@ -57,6 +80,55 @@
                   IsVisible="{Binding CanHostStopControl}"
                   Command="{Binding StopRemoteControlCommand}"
                   Content="Stop Remote Control" />
+
+          <!-- Milestone 5 Clipboard Synchronization controls (disabled by default per session) -->
+          <Button Classes="secondary"
+                  IsVisible="{Binding CanRequestClipboard}"
+                  Command="{Binding RequestClipboardSyncCommand}"
+                  Content="Request Clipboard" />
+          <Button Classes="secondary"
+                  IsVisible="{Binding CanHostEnableClipboard}"
+                  Command="{Binding GrantClipboardSyncCommand}"
+                  Content="Enable Clipboard" />
+          <Button Classes="danger"
+                  IsVisible="{Binding IsClipboardEnabled}"
+                  Command="{Binding StopClipboardSyncCommand}"
+                  Content="Stop Clipboard" />
+
+          <!-- Milestone 5 Remote System Audio controls (disabled by default per session) -->
+          <Button Classes="secondary"
+                  IsVisible="{Binding CanRequestAudio}"
+                  Command="{Binding RequestRemoteAudioCommand}"
+                  Content="Request Audio" />
+          <Button Classes="secondary"
+                  IsVisible="{Binding CanHostEnableAudio}"
+                  Command="{Binding GrantRemoteAudioCommand}"
+                  Content="Enable Audio" />
+          <Button Classes="secondary"
+                  IsVisible="{Binding CanViewerMuteAudio}"
+                  Command="{Binding ToggleAudioMuteCommand}"
+                  Content="{Binding AudioMuteButtonLabel}" />
+          <Slider IsVisible="{Binding CanViewerMuteAudio}"
+                  Width="84"
+                  Minimum="0"
+                  Maximum="1"
+                  Value="{Binding AudioVolume, Mode=TwoWay}"
+                  ToolTip.Tip="Remote Audio Volume"
+                  VerticalAlignment="Center" />
+          <Button Classes="danger"
+                  IsVisible="{Binding IsAudioEnabled}"
+                  Command="{Binding StopRemoteAudioCommand}"
+                  Content="Stop Audio" />
+
+          <!-- Milestone 5 Secure File Transfer controls -->
+          <Button Classes="secondary"
+                  IsVisible="{Binding IsStreaming}"
+                  Command="{Binding SendFileCommand}"
+                  Content="Send File" />
+          <Button Classes="secondary"
+                  IsVisible="{Binding IsStreaming}"
+                  Command="{Binding ToggleFileTransfersPanelCommand}"
+                  Content="Transfers" />
 
           <!-- WebRTC Streaming controls (when authenticated session channel is active) -->
           <Button Classes="primary"
@@ -187,6 +259,67 @@
                   Command="{Binding ApplyDisplayPreferencesCommand}"
                   Content="Apply Preferences" />
         </StackPanel>
+      </Border>
+
+      <!-- File Transfers Side Panel -->
+      <Border Grid.Column="1"
+              Width="320"
+              Margin="12,0,0,0"
+              Classes="card"
+              IsVisible="{Binding IsFileTransferPanelOpen}">
+        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="12">
+          <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
+            <TextBlock Classes="section-title" Text="File Transfers (SHA-256)" />
+            <Button Grid.Column="1" Classes="primary"
+                    Command="{Binding SendFileCommand}"
+                    Content="Send File" />
+          </Grid>
+
+          <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+            <ItemsControl ItemsSource="{Binding FileTransfers}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:FileTransferItemViewModel">
+                  <Border Classes="card-subtle" Padding="10" Margin="0,0,0,8">
+                    <StackPanel Spacing="6">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="{Binding FileName}" />
+                        <TextBlock Grid.Column="1" Classes="muted" FontSize="11" Text="{Binding DirectionLabel}" />
+                      </Grid>
+                      <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPercent}" Height="6" />
+                      <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock FontSize="11" Classes="muted" Text="{Binding BytesSummary}" />
+                        <TextBlock Grid.Column="1" FontSize="11" Classes="muted" Text="{Binding StatusText}" />
+                      </Grid>
+                      <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                        <Button Classes="subtle"
+                                Padding="8,3"
+                                FontSize="11"
+                                IsVisible="{Binding CanPause}"
+                                Command="{Binding PauseCommand}"
+                                Content="Pause" />
+                        <Button Classes="secondary"
+                                Padding="8,3"
+                                FontSize="11"
+                                IsVisible="{Binding CanResume}"
+                                Command="{Binding ResumeCommand}"
+                                Content="Resume" />
+                        <Button Classes="danger"
+                                Padding="8,3"
+                                FontSize="11"
+                                IsVisible="{Binding CanCancel}"
+                                Command="{Binding CancelCommand}"
+                                Content="Cancel" />
+                      </StackPanel>
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+
+          <TextBlock Grid.Row="2" FontSize="11" Classes="muted" TextWrapping="Wrap"
+                     Text="Files transfer over encrypted DTLS-SRTP WebRTC DataChannels, stage safely, verify SHA-256 integrity, and never execute automatically." />
+        </Grid>
       </Border>
     </Grid>
 

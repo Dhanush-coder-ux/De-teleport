@@ -148,7 +148,23 @@ public partial class SessionViewerView : UserControl
 
     private void OnRemoteSurfaceKeyDown(object? sender, KeyEventArgs e)
     {
-        if (DataContext is not SessionViewerViewModel vm || !vm.IsViewerSession || !vm.IsControlEnabled)
+        if (DataContext is not SessionViewerViewModel vm)
+        {
+            return;
+        }
+
+        if (e.Key == Key.M &&
+            e.KeyModifiers.HasFlag(KeyModifiers.Control) &&
+            e.KeyModifiers.HasFlag(KeyModifiers.Alt) &&
+            vm.HasMultipleMonitors)
+        {
+            vm.ReleaseViewerHeldInputs();
+            vm.CycleMonitorCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+
+        if (!vm.IsViewerSession || !vm.IsControlEnabled)
         {
             return;
         }

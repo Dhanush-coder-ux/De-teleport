@@ -15,6 +15,7 @@ using RemoteX.Desktop.Views;
 using RemoteX.Infrastructure;
 using RemoteX.Infrastructure.Storage;
 using RemoteX.Input;
+using RemoteX.Transfer;
 using RemoteX.WebRTC;
 
 namespace RemoteX.Desktop;
@@ -81,9 +82,11 @@ public sealed partial class App : global::Avalonia.Application
             .AddRemoteXCaptureModule()
             .AddRemoteXInputModule()
             .AddRemoteXCodecModule()
+            .AddRemoteXTransferModule()
             .AddRemoteXWebRtcModule();
 
         services.AddSingleton<IClipboardService, AvaloniaClipboardService>();
+        services.AddSingleton<IFileDialogService, AvaloniaFileDialogService>();
         services.AddSingleton<IThemeService, AvaloniaThemeService>();
         services.AddSingleton<IWindowStateService, AvaloniaWindowStateService>();
         services.AddSingleton<MainWindowViewModel>();

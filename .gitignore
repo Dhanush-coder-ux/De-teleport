@@ -35,3 +35,10 @@ venv/
 Thumbs.db
 *.tmp
 *.bak
+
+# Local .NET CLI data
+.dotnet_cli/
+
+# Build outputs
+**/bin/
+**/obj/

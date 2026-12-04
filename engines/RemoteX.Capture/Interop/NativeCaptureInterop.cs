@@ -13,6 +13,9 @@ internal static class NativeCaptureInterop
         NativeLibrary.SetDllImportResolver(typeof(NativeCaptureInterop).Assembly, ResolveNativeLibrary);
     }
 
+    internal static void EnsureLoaded()
+        => NativeLibraryLoader.EnsureLoaded(LibraryName, typeof(NativeCaptureInterop).Assembly);
+
     private static IntPtr ResolveNativeLibrary(string libraryName, System.Reflection.Assembly assembly, DllImportSearchPath? searchPath)
         => NativeLibraryLoader.Resolve(libraryName, LibraryName, typeof(NativeCaptureInterop).Assembly);
 
