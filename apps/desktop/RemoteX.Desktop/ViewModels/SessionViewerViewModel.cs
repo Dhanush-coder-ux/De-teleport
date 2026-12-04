@@ -1,0 +1,1216 @@
+using System.Buffers;
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Avalonia;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using Avalonia.Threading;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using RemoteX.Capture.Windows;
+using RemoteX.Contracts.Engines;
+using RemoteX.Contracts.Services;
+using RemoteX.Desktop.Services;
+using RemoteX.Domain.Entities;
+using RemoteX.Domain.Enums;
+using RemoteX.WebRTC;
+using RemoteX.WebRTC.Signaling;
+
+namespace RemoteX.Desktop.ViewModels;
+
+public sealed record MonitorOptionItem(MonitorDescriptor Monitor)
+{
+    public string DisplayLabel => Monitor.IsPrimary
+        ? $"{Monitor.FriendlyName} ({Monitor.Width}×{Monitor.Height}) [Primary]"
+        : $"{Monitor.FriendlyName} ({Monitor.Width}×{Monitor.Height})";
+
+    public override string ToString() => DisplayLabel;
+}
+
+public sealed partial class SessionViewerViewModel : ViewModelBase
+{
+    private readonly IConnectionRequestService _requestService;
+    private readonly IConnectionStateService _stateService;
+    private readonly ISettingsService _settingsService;
+    private readonly IWindowStateService _windowStateService;
+    private readonly IMonitorProvider _monitorProvider;
+    private readonly IScreenCaptureService _captureService;
+    private readonly IServiceProvider _serviceProvider;
+    private readonly TimeProvider _timeProvider;
+    private readonly ILogger<SessionViewerViewModel> _logger;
+    private readonly Action<string, bool> _toastAction;
+
+    private ConnectionSession? _session;
+    private IScreenCaptureSession? _captureSession;
+    private LanSignalingSession? _lanSignaling;
+    private StreamingSessionCoordinator? _streamingCoordinator;
+
+    private sealed record PendingRenderFrame(byte[] Buffer, int Width, int Height, int Stride);
+
+    // Lock-free single-slot pooled handoff + double-buffered WriteableBitmap so Skia never reads while we blit
+    private PendingRenderFrame? _pendingRenderFrame;
+    private WriteableBitmap? _bitmapSlotA;
+    private WriteableBitmap? _bitmapSlotB;
+    private bool _useSlotBNext;
+    private int _renderScheduled;
+    private long _renderFrameCountWindow;
+    private long _renderWindowStartTicks = Stopwatch.GetTimestamp();
+    private double _rollingRenderFps;
+    private double _rollingRenderMs;
+    private long _renderDroppedFrames;
+
+    [ObservableProperty]
+    private string _remoteDeviceId = "Local Host Preview";
+
+    [ObservableProperty]
+    private string _remoteDisplayName = "Local Capture Preview";
+
+    [ObservableProperty]
+    private string _directionLabel = "Milestone 2 Local Capture";
+
+    [ObservableProperty]
+    private string _statusLabel = "Local Preview Ready";
+
+    [ObservableProperty]
+    private string _resolutionIndicator = "No frame";
+
+    [ObservableProperty]
+    private string _fpsIndicator = "0.0 FPS";
+
+    [ObservableProperty]
+    private string _bitrateIndicator = "0 kbps";
+
+    [ObservableProperty]
+    private string _packetLossIndicator = "0.0%";
+
+    [ObservableProperty]
+    private string _rttIndicator = "0 ms";
+
+    [ObservableProperty]
+    private string _qualityIndicator = "Idle";
+
+    [ObservableProperty]
+    private string _captureStatusText = "Idle — select a monitor and click Start Capture";
+
+    [ObservableProperty]
+    private string _capturePerformanceDetail = "Frames: 0 · Dropped: 0 · Latency: 0.0 ms";
+
+    [ObservableProperty]
+    private string _stageDiagnosticsDetail = "Stages: Idle";
+
+    [ObservableProperty]
+    private string _durationText = "00:00";
+
+    [ObservableProperty]
+    private bool _isFullScreen;
+
+    [ObservableProperty]
+    private bool _isDisplaySettingsOpen;
+
+    [ObservableProperty]
+    private bool _isMockSession;
+
+    [ObservableProperty]
+    private bool _isCapturing;
+
+    [ObservableProperty]
+    private bool _isStreaming;
+
+    [ObservableProperty]
+    private bool _hasStreamingChannel;
+
+    [ObservableProperty]
+    private bool _canUseLocalCapture = true;
+
+    [ObservableProperty]
+    private bool _hasCapturedFrame;
+
+    [ObservableProperty]
+    private bool _hasActiveRemoteSession;
+
+    [ObservableProperty]
+    private WriteableBitmap? _previewBitmap;
+
+    [ObservableProperty]
+    private long _frameSequence;
+
+    [ObservableProperty]
+    private MonitorOptionItem? _selectedMonitor;
+
+    [ObservableProperty]
+    private PreferredResolution _selectedResolution;
+
+    [ObservableProperty]
+    private PreferredFrameRate _selectedFrameRate;
+
+    [ObservableProperty]
+    private VideoQualityPreset _selectedQualityPreset;
+
+    [ObservableProperty]
+    private RemoteControlPermissionState _controlPermissionState = RemoteControlPermissionState.Disabled;
+
+    [ObservableProperty]
+    private string _controlStatusLabel = "View Only (Control Disabled)";
+
+    [ObservableProperty]
+    private bool _isHostSession;
+
+    [ObservableProperty]
+    private bool _isViewerSession;
+
+    [ObservableProperty]
+    private bool _isControlEnabled;
+
+    [ObservableProperty]
+    private bool _isControlRequested;
+
+    [ObservableProperty]
+    private string? _inputErrorMessage;
+
+    [ObservableProperty]
+    private string _inputLatencyDetail = "Input: Disabled";
+
+    [ObservableProperty]
+    private int _previewPixelWidth;
+
+    [ObservableProperty]
+    private int _previewPixelHeight;
+
+    private bool _suppressMonitorSelectionSync;
+
+    public event EventHandler<RemoteControlRequestViewModel?>? HostControlPromptChanged;
+    public event EventHandler<bool>? HostControlActiveChanged;
+    public event EventHandler? LanViewerSessionDisconnected;
+
+    public bool CanRequestControl => IsStreaming && IsViewerSession && !IsControlEnabled && !IsControlRequested;
+    public bool CanReleaseControl => IsStreaming && IsViewerSession && IsControlEnabled;
+    public bool CanHostEnableControl => IsStreaming && IsHostSession && !IsControlEnabled;
+    public bool CanHostStopControl => IsStreaming && IsHostSession && IsControlEnabled;
+    public bool CanSelectMonitor => !IsCapturing && MonitorOptions.Count > 0;
+
+    public ObservableCollection<MonitorOptionItem> MonitorOptions { get; } = [];
+
+    public IReadOnlyList<PreferredResolution> ResolutionOptions { get; } = Enum.GetValues<PreferredResolution>();
+    public IReadOnlyList<PreferredFrameRate> FrameRateOptions { get; } = Enum.GetValues<PreferredFrameRate>();
+    public IReadOnlyList<VideoQualityPreset> QualityPresetOptions { get; } = Enum.GetValues<VideoQualityPreset>();
+
+    public SessionViewerViewModel(
+        IConnectionRequestService requestService,
+        IConnectionStateService stateService,
+        ISettingsService settingsService,
+        IWindowStateService windowStateService,
+        IMonitorProvider monitorProvider,
+        IScreenCaptureService captureService,
+        IServiceProvider serviceProvider,
+        TimeProvider timeProvider,
+        ILogger<SessionViewerViewModel> logger,
+        Action<string, bool> toastAction)
+    {
+        _requestService = requestService;
+        _stateService = stateService;
+        _settingsService = settingsService;
+        _windowStateService = windowStateService;
+        _monitorProvider = monitorProvider;
+        _captureService = captureService;
+        _serviceProvider = serviceProvider;
+        _timeProvider = timeProvider;
+        _logger = logger;
+        _toastAction = toastAction;
+    }
+
+    [RelayCommand]
+    public async Task RefreshMonitorsAsync()
+    {
+        try
+        {
+            IReadOnlyList<MonitorDescriptor> monitors = await _monitorProvider.GetMonitorsAsync();
+            string? previousId = SelectedMonitor?.Monitor.MonitorId;
+
+            MonitorOptions.Clear();
+            foreach (MonitorDescriptor monitor in monitors)
+            {
+                MonitorOptions.Add(new MonitorOptionItem(monitor));
+            }
+
+            SelectedMonitor = MonitorOptions.FirstOrDefault(m => m.Monitor.MonitorId == previousId)
+                              ?? MonitorOptions.FirstOrDefault(m => m.Monitor.IsPrimary)
+                              ?? MonitorOptions.FirstOrDefault();
+
+            if (SelectedMonitor is not null && !IsCapturing && !IsStreaming)
+            {
+                ResolutionIndicator = $"{SelectedMonitor.Monitor.Width}×{SelectedMonitor.Monitor.Height}";
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to enumerate displays.");
+            CaptureStatusText = $"Monitor enumeration failed: {ex.Message}";
+        }
+    }
+
+    public void AttachSession(ConnectionSession session)
+    {
+        _session = session;
+        HasActiveRemoteSession = true;
+        RemoteDeviceId = session.RemoteDeviceId.Value;
+        RemoteDisplayName = session.RemoteDeviceInfo?.DisplayName ?? $"Device {session.RemoteDeviceId}";
+        IsHostSession = session.Direction == ConnectionDirection.Incoming;
+        IsViewerSession = session.Direction == ConnectionDirection.Outgoing;
+        DirectionLabel = IsHostSession ? "Incoming Host Session" : "Outgoing Viewer Session";
+        StatusLabel = session.IsMockSession ? "Connected (Dev Mock Transport)" : "Connected (WebRTC)";
+        IsMockSession = session.IsMockSession;
+        HasStreamingChannel = _lanSignaling is not null;
+        CanUseLocalCapture = !HasStreamingChannel;
+        ApplyControlPermissionState(RemoteControlPermissionState.Disabled, "Remote control disabled by default.");
+
+        AppSettings settings = _settingsService.CurrentSettings;
+        SelectedResolution = settings.PreferredResolution;
+        SelectedFrameRate = settings.PreferredFrameRate;
+        SelectedQualityPreset = settings.VideoQualityPreset;
+
+        UpdateTelemetryLabels();
+        UpdateDurationTick();
+        _ = RefreshMonitorsAsync();
+    }
+
+    public async Task AttachLanStreamingSessionAsync(ConnectionSession session, LanSignalingSession signaling)
+    {
+        await StopStreamingAsync();
+        await StopCaptureAsync();
+
+        _lanSignaling = signaling;
+        _lanSignaling.RemoteDisconnected += OnRemoteSignalingDisconnected;
+
+        AttachSession(session);
+        HasStreamingChannel = true;
+        CanUseLocalCapture = false;
+        HasCapturedFrame = false;
+
+        await StartStreamingAsync();
+    }
+
+    public async Task PrepareLocalPreviewAsync()
+    {
+        if (_session is null)
+        {
+            HasActiveRemoteSession = false;
+            HasStreamingChannel = false;
+            CanUseLocalCapture = true;
+            IsHostSession = false;
+            IsViewerSession = false;
+            ApplyControlPermissionState(RemoteControlPermissionState.Disabled, "Local Preview");
+            RemoteDeviceId = "Local Capture Mode";
+            RemoteDisplayName = "Local Display Capture Preview";
+            DirectionLabel = "Milestone 2 Native Engine";
+            StatusLabel = "Local Preview";
+            AppSettings settings = _settingsService.CurrentSettings;
+            SelectedResolution = settings.PreferredResolution;
+            SelectedFrameRate = settings.PreferredFrameRate;
+            SelectedQualityPreset = settings.VideoQualityPreset;
+            UpdateTelemetryLabels();
+        }
+
+        await RefreshMonitorsAsync();
+    }
+
+    public void DetachSession()
+    {
+        _session = null;
+        HasActiveRemoteSession = false;
+        HasStreamingChannel = false;
+        CanUseLocalCapture = true;
+        IsHostSession = false;
+        IsViewerSession = false;
+        PreviewPixelWidth = 0;
+        PreviewPixelHeight = 0;
+        ApplyControlPermissionState(RemoteControlPermissionState.Disabled, "Session detached.");
+        HostControlPromptChanged?.Invoke(this, null);
+        HostControlActiveChanged?.Invoke(this, false);
+        _ = StopStreamingAsync();
+        _ = StopCaptureAsync();
+
+        if (_lanSignaling is not null)
+        {
+            _lanSignaling.RemoteDisconnected -= OnRemoteSignalingDisconnected;
+            _ = _lanSignaling.DisposeAsync();
+            _lanSignaling = null;
+        }
+
+        if (IsFullScreen)
+        {
+            IsFullScreen = false;
+            _windowStateService.SetFullScreen(false);
+        }
+
+        IsDisplaySettingsOpen = false;
+    }
+
+    public void UpdateDurationTick()
+    {
+        if (_session is not null)
+        {
+            TimeSpan elapsed = _session.GetDuration(_timeProvider.GetUtcNow());
+            DurationText = elapsed.TotalHours >= 1
+                ? $"{(int)elapsed.TotalHours:D2}:{elapsed.Minutes:D2}:{elapsed.Seconds:D2}"
+                : $"{elapsed.Minutes:D2}:{elapsed.Seconds:D2}";
+        }
+        else
+        {
+            DurationText = "Local";
+        }
+
+        if (IsCapturing && _captureSession is not null)
+        {
+            CaptureMetrics metrics = _captureSession.Metrics;
+            MonitorDescriptor mon = _captureSession.Monitor;
+            ResolutionIndicator = $"{mon.Width}×{mon.Height}";
+            FpsIndicator = $"{metrics.CurrentFps:F1} FPS";
+            CapturePerformanceDetail =
+                $"Frames: {metrics.FramesCaptured} · Dropped: {metrics.FramesDropped} · Latency: {metrics.AverageCaptureLatency.TotalMilliseconds:F2} ms";
+        }
+    }
+
+    private void UpdateTelemetryLabels()
+    {
+        if (IsCapturing && _captureSession is not null)
+        {
+            CaptureMetrics metrics = _captureSession.Metrics;
+            ResolutionIndicator = $"{_captureSession.Monitor.Width}×{_captureSession.Monitor.Height}";
+            FpsIndicator = $"{metrics.CurrentFps:F1} FPS";
+            QualityIndicator = _captureSession is WindowsScreenCaptureSession winSession
+                ? winSession.ActiveBackendName
+                : _captureService.AdapterName;
+            return;
+        }
+
+        if (!IsStreaming)
+        {
+            ResolutionIndicator = SelectedMonitor is not null
+                ? $"{SelectedMonitor.Monitor.Width}×{SelectedMonitor.Monitor.Height} (Ready)"
+                : "No monitor selected";
+            FpsIndicator = "0.0 FPS";
+            BitrateIndicator = "0 kbps";
+            PacketLossIndicator = "0.0%";
+            RttIndicator = "0 ms";
+            QualityIndicator = IsMockSession
+                ? $"Mock Signaling · {SelectedQualityPreset}"
+                : _captureService.AdapterName;
+        }
+    }
+
+    [RelayCommand]
+    private async Task StartStreamingAsync()
+    {
+        if (IsStreaming || _session is null || _lanSignaling is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await RefreshMonitorsAsync();
+
+            var coordinator = _serviceProvider.GetRequiredService<StreamingSessionCoordinator>();
+            coordinator.RemoteFrameDecoded += OnRemoteFrameDecoded;
+            coordinator.TelemetryUpdated += OnStreamingTelemetryUpdated;
+            coordinator.ConnectionStateChanged += OnWebRtcConnectionStateChanged;
+            coordinator.ControlPermissionStateChanged += OnCoordinatorControlPermissionChanged;
+            coordinator.ControlPermissionRequested += OnCoordinatorControlPermissionRequested;
+            coordinator.RemoteMonitorsUpdated += OnCoordinatorRemoteMonitorsUpdated;
+            coordinator.InputErrorOccurred += OnCoordinatorInputError;
+            _streamingCoordinator = coordinator;
+
+            IReadOnlyList<IceServerConfiguration> iceServers = BuildIceServerConfiguration();
+            AppSettings settings = _settingsService.CurrentSettings.Sanitize();
+
+            if (_session.Direction == ConnectionDirection.Incoming)
+            {
+                if (SelectedMonitor is null)
+                {
+                    throw new InvalidOperationException("No monitor available to stream.");
+                }
+
+                CaptureStatusText = "Starting WebRTC Host stream (WGC + H.264)...";
+                await coordinator.StartHostStreamingAsync(
+                    _session,
+                    _lanSignaling,
+                    SelectedMonitor.Monitor,
+                    settings.PreferredResolution,
+                    settings.PreferredFrameRate,
+                    settings.VideoQualityPreset,
+                    iceServers,
+                    suppressCpuCaptureReadback: true);
+            }
+            else
+            {
+                CaptureStatusText = "Connecting WebRTC Viewer (DTLS-SRTP + H.264)...";
+                await coordinator.StartViewerStreamingAsync(
+                    _session,
+                    _lanSignaling,
+                    iceServers);
+            }
+
+            IsStreaming = true;
+            StatusLabel = "WebRTC Streaming";
+            NotifyControlCommandProperties();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to start WebRTC streaming.");
+            await StopStreamingAsync();
+            CaptureStatusText = $"Streaming failed: {ex.Message}";
+            _toastAction($"WebRTC streaming failed: {ex.Message}", true);
+        }
+    }
+
+    [RelayCommand]
+    public async Task StopStreamingAsync()
+    {
+        StreamingSessionCoordinator? coord = _streamingCoordinator;
+        _streamingCoordinator = null;
+        IsStreaming = false;
+        HostControlPromptChanged?.Invoke(this, null);
+        HostControlActiveChanged?.Invoke(this, false);
+        ApplyControlPermissionState(RemoteControlPermissionState.Disabled, "Stream stopped.");
+
+        if (coord is not null)
+        {
+            coord.RemoteFrameDecoded -= OnRemoteFrameDecoded;
+            coord.TelemetryUpdated -= OnStreamingTelemetryUpdated;
+            coord.ConnectionStateChanged -= OnWebRtcConnectionStateChanged;
+            coord.ControlPermissionStateChanged -= OnCoordinatorControlPermissionChanged;
+            coord.ControlPermissionRequested -= OnCoordinatorControlPermissionRequested;
+            coord.RemoteMonitorsUpdated -= OnCoordinatorRemoteMonitorsUpdated;
+            coord.InputErrorOccurred -= OnCoordinatorInputError;
+            try
+            {
+                await coord.DisposeAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Error stopping WebRTC streaming coordinator.");
+            }
+        }
+
+        ClearPendingRenderFrame();
+        ResetRenderBitmaps();
+
+        if (_session is not null)
+        {
+            StatusLabel = "Connected (Stream Stopped)";
+            CaptureStatusText = "WebRTC stream stopped — click Start Streaming to resume";
+        }
+    }
+
+    private IReadOnlyList<IceServerConfiguration> BuildIceServerConfiguration()
+    {
+        AppSettings s = _settingsService.CurrentSettings.Sanitize();
+        var list = new List<IceServerConfiguration>();
+        if (!string.IsNullOrWhiteSpace(s.StunServerUrl))
+        {
+            list.Add(new IceServerConfiguration([s.StunServerUrl]));
+        }
+
+        if (!string.IsNullOrWhiteSpace(s.TurnServerUrl))
+        {
+            list.Add(new IceServerConfiguration(
+                [s.TurnServerUrl],
+                string.IsNullOrWhiteSpace(s.TurnUsername) ? null : s.TurnUsername,
+                string.IsNullOrWhiteSpace(s.TurnCredential) ? null : s.TurnCredential));
+        }
+
+        return list;
+    }
+
+    private void OnWebRtcConnectionStateChanged(object? sender, WebRtcConnectionState state)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            StatusLabel = $"WebRTC: {state}";
+            if (state == WebRtcConnectionState.Failed)
+            {
+                CaptureStatusText = "WebRTC ICE/DTLS connection failed (check STUN/TURN or firewall).";
+                _toastAction("WebRTC connection failed.", true);
+            }
+            else if (state == WebRtcConnectionState.Connected)
+            {
+                CaptureStatusText = _session?.Direction == ConnectionDirection.Incoming
+                    ? "Streaming live desktop via WebRTC DTLS-SRTP"
+                    : "Receiving live remote H.264 stream";
+            }
+        });
+    }
+
+    private void OnStreamingTelemetryUpdated(object? sender, StreamingTelemetrySnapshot snap)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            ResolutionIndicator = snap.Width > 0 ? $"{snap.Width}×{snap.Height}" : "Negotiating...";
+            FpsIndicator = $"{snap.ActualFps:F1} FPS";
+            BitrateIndicator = $"{snap.BitrateKbps} kbps";
+            PacketLossIndicator = $"{snap.PacketLossPercent:F1}%";
+            RttIndicator = $"{snap.RoundTripTimeMs:F0} ms";
+
+            string mode = snap.IsGpuDirectPathActive ? "GPU-Direct" : (snap.IsHardwareAccelerated ? "Hardware" : "Software");
+            QualityIndicator = $"{mode} · {snap.IceCandidateType}";
+            CapturePerformanceDetail =
+                $"Codec: {snap.CodecAdapterName} · E2E: {snap.EndToEndLatencyMs:F1} ms · Jit: {snap.JitterMs:F1} ms · Seq #{snap.LastFrameSequenceId}";
+            StageDiagnosticsDetail = IsHostSession
+                ? $"Cap {snap.CaptureFps:F1} · Enc {snap.EncoderFps:F1} ({snap.EncodeMs:F1}ms) · RTP↑ {snap.RtpSendFps:F1} · Q {snap.QueueDepth} · Drop C:{snap.CaptureDropped}/E:{snap.EncoderDropped} · C→E {snap.CaptureToEncodeMs:F1}ms"
+                : $"RTP↓ {snap.RtpReceiveFps:F1} · Dec {snap.DecoderFps:F1} ({snap.DecodeMs:F1}ms) · Ren {snap.RenderFps:F1} ({snap.RenderMs:F1}ms) · Q {snap.QueueDepth} · Drop T:{snap.TransportDropped}/D:{snap.DecoderDropped}/R:{snap.RenderDropped}";
+
+            if (_streamingCoordinator is { } coord)
+            {
+                InputInjectionMetrics im = coord.GetInputMetrics();
+                if (IsControlEnabled)
+                {
+                    InputLatencyDetail = IsHostSession
+                        ? $"Control Active · Lat: {coord.RollingInputLatencyMs:F1} ms · Keys Held: {im.HeldKeysCount} · Rejected: {im.RejectedUnauthorized}"
+                        : "Control Active · Sending Keyboard & Mouse";
+                }
+                else
+                {
+                    InputLatencyDetail = ControlPermissionState == RemoteControlPermissionState.Requested
+                        ? "Control Requested — Awaiting Host"
+                        : "Input: Disabled (View Only)";
+                }
+            }
+        });
+    }
+
+    private void OnCoordinatorControlPermissionChanged(object? sender, RemoteControlPermissionStateChangedEventArgs args)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            ApplyControlPermissionState(args.State, args.Reason);
+            if (args.State != RemoteControlPermissionState.Requested)
+            {
+                HostControlPromptChanged?.Invoke(this, null);
+            }
+
+            if (IsHostSession)
+            {
+                HostControlActiveChanged?.Invoke(this, args.State == RemoteControlPermissionState.Enabled);
+            }
+
+            if (args.State == RemoteControlPermissionState.Revoked && IsViewerSession)
+            {
+                _toastAction(args.Reason, true);
+            }
+            else if (args.State == RemoteControlPermissionState.Enabled)
+            {
+                _toastAction(args.Reason, false);
+            }
+        });
+    }
+
+    private void OnCoordinatorControlPermissionRequested(object? sender, string message)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!IsHostSession || _streamingCoordinator is null)
+            {
+                return;
+            }
+
+            var prompt = new RemoteControlRequestViewModel(
+                RemoteDisplayName,
+                RemoteDeviceId,
+                message,
+                async () =>
+                {
+                    if (_streamingCoordinator is not null)
+                    {
+                        await _streamingCoordinator.GrantRemoteControlAsync("Explicitly allowed by host via permission prompt.");
+                    }
+                    HostControlPromptChanged?.Invoke(this, null);
+                },
+                async () =>
+                {
+                    if (_streamingCoordinator is not null)
+                    {
+                        await _streamingCoordinator.DenyRemoteControlAsync("Host denied remote control request.");
+                    }
+                    HostControlPromptChanged?.Invoke(this, null);
+                });
+
+            HostControlPromptChanged?.Invoke(this, prompt);
+        });
+    }
+
+    private void OnCoordinatorRemoteMonitorsUpdated(object? sender, (IReadOnlyList<MonitorDescriptor> Monitors, string ActiveMonitorId) update)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!IsViewerSession)
+            {
+                return;
+            }
+
+            _suppressMonitorSelectionSync = true;
+            try
+            {
+                MonitorOptions.Clear();
+                foreach (MonitorDescriptor m in update.Monitors)
+                {
+                    MonitorOptions.Add(new MonitorOptionItem(m));
+                }
+
+                SelectedMonitor = MonitorOptions.FirstOrDefault(m =>
+                                      string.Equals(m.Monitor.MonitorId, update.ActiveMonitorId, StringComparison.OrdinalIgnoreCase))
+                                  ?? MonitorOptions.FirstOrDefault();
+                OnPropertyChanged(nameof(CanSelectMonitor));
+            }
+            finally
+            {
+                _suppressMonitorSelectionSync = false;
+            }
+        });
+    }
+
+    private void OnCoordinatorInputError(object? sender, string message)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            InputErrorMessage = message;
+            _toastAction(message, true);
+        });
+    }
+
+    private void ApplyControlPermissionState(RemoteControlPermissionState state, string? reason)
+    {
+        ControlPermissionState = state;
+        IsControlEnabled = state == RemoteControlPermissionState.Enabled;
+        IsControlRequested = state == RemoteControlPermissionState.Requested;
+        if (state == RemoteControlPermissionState.Enabled)
+        {
+            InputErrorMessage = null;
+        }
+        else if (state == RemoteControlPermissionState.Revoked && !string.IsNullOrWhiteSpace(reason))
+        {
+            InputErrorMessage = reason;
+        }
+
+        ControlStatusLabel = state switch
+        {
+            RemoteControlPermissionState.Enabled when IsHostSession => "Remote Control Active (Viewer Controlling)",
+            RemoteControlPermissionState.Enabled => "Remote Control Active",
+            RemoteControlPermissionState.Requested when IsHostSession => "Control Requested (Prompt Open)",
+            RemoteControlPermissionState.Requested => "Awaiting Host Approval...",
+            RemoteControlPermissionState.Revoked => "Control Revoked (View Only)",
+            _ => "View Only (Control Disabled)"
+        };
+
+        InputLatencyDetail = state switch
+        {
+            RemoteControlPermissionState.Enabled => IsHostSession
+                ? "Control Active · Host Input Guard Armed"
+                : "Control Active · Click Screen to Control",
+            RemoteControlPermissionState.Requested => "Control Requested — Awaiting Host",
+            _ => "Input: Disabled (View Only)"
+        };
+
+        NotifyControlCommandProperties();
+    }
+
+    private void NotifyControlCommandProperties()
+    {
+        OnPropertyChanged(nameof(CanRequestControl));
+        OnPropertyChanged(nameof(CanReleaseControl));
+        OnPropertyChanged(nameof(CanHostEnableControl));
+        OnPropertyChanged(nameof(CanHostStopControl));
+        OnPropertyChanged(nameof(CanSelectMonitor));
+    }
+
+    [RelayCommand]
+    private async Task RequestRemoteControlAsync()
+    {
+        if (_streamingCoordinator is null || !IsViewerSession)
+        {
+            return;
+        }
+
+        InputErrorMessage = null;
+        try
+        {
+            await _streamingCoordinator.RequestRemoteControlAsync();
+        }
+        catch (Exception ex)
+        {
+            InputErrorMessage = ex.Message;
+            _toastAction(ex.Message, true);
+        }
+    }
+
+    [RelayCommand]
+    private async Task ReleaseRemoteControlAsync()
+    {
+        if (_streamingCoordinator is null)
+        {
+            return;
+        }
+
+        await _streamingCoordinator.ReleaseRemoteControlAsync();
+    }
+
+    [RelayCommand]
+    public async Task GrantRemoteControlAsync()
+    {
+        if (_streamingCoordinator is null || !IsHostSession)
+        {
+            return;
+        }
+
+        await _streamingCoordinator.GrantRemoteControlAsync("Explicitly enabled by host.");
+        HostControlPromptChanged?.Invoke(this, null);
+    }
+
+    [RelayCommand]
+    public async Task StopRemoteControlAsync()
+    {
+        if (_streamingCoordinator is null || !IsHostSession)
+        {
+            return;
+        }
+
+        await _streamingCoordinator.RevokeRemoteControlAsync("Stopped immediately by host.");
+        HostControlPromptChanged?.Invoke(this, null);
+        _toastAction("Remote control stopped and all held inputs released.", false);
+    }
+
+    public void SendViewerPointerMove(double normalizedX, double normalizedY)
+    {
+        if (_streamingCoordinator is null || !IsViewerSession || !IsControlEnabled)
+        {
+            return;
+        }
+
+        string monId = SelectedMonitor?.Monitor.MonitorId ?? _streamingCoordinator.ActiveRemoteMonitorId;
+        _ = _streamingCoordinator.SendMouseMoveAsync(new RemoteMouseMoveEvent(normalizedX, normalizedY, monId));
+    }
+
+    public void SendViewerPointerButton(RemoteMouseButton button, bool isPressed, double normalizedX, double normalizedY)
+    {
+        if (_streamingCoordinator is null || !IsViewerSession || !IsControlEnabled)
+        {
+            return;
+        }
+
+        string monId = SelectedMonitor?.Monitor.MonitorId ?? _streamingCoordinator.ActiveRemoteMonitorId;
+        _ = _streamingCoordinator.SendMouseButtonAsync(
+            new RemoteMouseButtonEvent(button, isPressed, normalizedX, normalizedY, monId));
+    }
+
+    public void SendViewerScroll(double deltaX, double deltaY, double normalizedX, double normalizedY)
+    {
+        if (_streamingCoordinator is null || !IsViewerSession || !IsControlEnabled)
+        {
+            return;
+        }
+
+        string monId = SelectedMonitor?.Monitor.MonitorId ?? _streamingCoordinator.ActiveRemoteMonitorId;
+        _ = _streamingCoordinator.SendScrollAsync(
+            new RemoteScrollEvent(deltaX, deltaY, normalizedX, normalizedY, monId));
+    }
+
+    public void SendViewerKey(RemoteKeyEvent keyEvent)
+    {
+        if (_streamingCoordinator is null || !IsViewerSession || !IsControlEnabled)
+        {
+            return;
+        }
+
+        _ = _streamingCoordinator.SendKeyAsync(keyEvent);
+    }
+
+    public void ReleaseViewerHeldInputs()
+    {
+        if (_streamingCoordinator is null || !IsViewerSession || !IsControlEnabled)
+        {
+            return;
+        }
+
+        _ = _streamingCoordinator.SendReleaseAllInputsAsync();
+    }
+
+    private void OnRemoteFrameDecoded(object? sender, ICapturedFrame frame)
+        => EnqueueFrameForUiRender(frame, isStreamingFrame: true);
+
+    private void OnRemoteSignalingDisconnected(object? sender, string reason)
+    {
+        Dispatcher.UIThread.Post(async () =>
+        {
+            _toastAction(reason, false);
+            await DisconnectAsync();
+        });
+    }
+
+    [RelayCommand]
+    private async Task StartCaptureAsync()
+    {
+        if (IsCapturing)
+        {
+            return;
+        }
+
+        if (SelectedMonitor is null)
+        {
+            await RefreshMonitorsAsync();
+            if (SelectedMonitor is null)
+            {
+                CaptureStatusText = "No active display found to capture.";
+                _toastAction("No monitor available for capture.", true);
+                return;
+            }
+        }
+
+        try
+        {
+            CaptureStatusText = "Initializing native capture...";
+            var options = new CaptureSessionOptions(
+                SelectedMonitor.Monitor.MonitorId,
+                TargetFps: (int)SelectedFrameRate,
+                CaptureCursor: true);
+
+            IScreenCaptureSession session = await _captureService.CreateSessionAsync(options);
+            session.FrameArrived += OnCapturedFrameArrived;
+            if (session is WindowsScreenCaptureSession winSession)
+            {
+                winSession.CaptureFaulted += OnCaptureFaulted;
+            }
+
+            _captureSession = session;
+            await session.StartAsync();
+
+            IsCapturing = true;
+            string backend = session is WindowsScreenCaptureSession ws ? ws.ActiveBackendName : _captureService.AdapterName;
+            CaptureStatusText = $"Capturing ({backend})";
+            UpdateTelemetryLabels();
+            _toastAction($"Started capture on {SelectedMonitor.Monitor.FriendlyName} ({backend}).", false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to start screen capture.");
+            await CleanupCaptureSessionAsync();
+            CaptureStatusText = $"Capture failed: {ex.Message}";
+            _toastAction(ex.Message, true);
+        }
+    }
+
+    [RelayCommand]
+    public async Task StopCaptureAsync()
+    {
+        if (!IsCapturing && _captureSession is null)
+        {
+            return;
+        }
+
+        await CleanupCaptureSessionAsync();
+        CaptureStatusText = "Stopped";
+        FpsIndicator = "0.0 FPS";
+        CapturePerformanceDetail = "Frames: 0 · Dropped: 0 · Latency: 0.0 ms";
+        UpdateTelemetryLabels();
+    }
+
+    private async Task CleanupCaptureSessionAsync()
+    {
+        IScreenCaptureSession? session = _captureSession;
+        _captureSession = null;
+        IsCapturing = false;
+
+        if (session is not null)
+        {
+            session.FrameArrived -= OnCapturedFrameArrived;
+            if (session is WindowsScreenCaptureSession winSession)
+            {
+                winSession.CaptureFaulted -= OnCaptureFaulted;
+            }
+
+            try
+            {
+                await session.StopAsync();
+                await session.DisposeAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Error while disposing capture session.");
+            }
+        }
+
+        ClearPendingRenderFrame();
+    }
+
+    private void OnCapturedFrameArrived(object? sender, ICapturedFrame frame)
+        => EnqueueFrameForUiRender(frame, isStreamingFrame: false);
+
+    private void EnqueueFrameForUiRender(ICapturedFrame frame, bool isStreamingFrame)
+    {
+        if (isStreamingFrame ? !IsStreaming : !IsCapturing)
+        {
+            return;
+        }
+
+        ReadOnlySpan<byte> src = frame.PlaneData.Span;
+        int requiredBytes = frame.Stride * frame.Height;
+        if (frame.Width <= 0 || frame.Height <= 0 || requiredBytes <= 0 || src.Length < requiredBytes)
+        {
+            return;
+        }
+
+        byte[] pooled = ArrayPool<byte>.Shared.Rent(requiredBytes);
+        src[..requiredBytes].CopyTo(pooled);
+
+        var nextFrame = new PendingRenderFrame(pooled, frame.Width, frame.Height, frame.Stride);
+        PendingRenderFrame? replaced = Interlocked.Exchange(ref _pendingRenderFrame, nextFrame);
+        if (replaced is not null)
+        {
+            Interlocked.Increment(ref _renderDroppedFrames);
+            ArrayPool<byte>.Shared.Return(replaced.Buffer);
+        }
+
+        if (Interlocked.CompareExchange(ref _renderScheduled, 1, 0) == 0)
+        {
+            Dispatcher.UIThread.Post(RenderLatestFrameOnUiThread, DispatcherPriority.Render);
+        }
+    }
+
+    private void RenderLatestFrameOnUiThread()
+    {
+        PendingRenderFrame? frame = null;
+        try
+        {
+            Interlocked.Exchange(ref _renderScheduled, 0);
+            frame = Interlocked.Exchange(ref _pendingRenderFrame, null);
+            if (frame is null || (!IsCapturing && !IsStreaming))
+            {
+                return;
+            }
+
+            long renderStart = Stopwatch.GetTimestamp();
+            int width = frame.Width;
+            int height = frame.Height;
+            int stride = frame.Stride;
+
+            WriteableBitmap? targetBitmap = _useSlotBNext ? _bitmapSlotB : _bitmapSlotA;
+            if (targetBitmap is null ||
+                targetBitmap.PixelSize.Width != width ||
+                targetBitmap.PixelSize.Height != height)
+            {
+                targetBitmap?.Dispose();
+                targetBitmap = new WriteableBitmap(
+                    new PixelSize(width, height),
+                    new Vector(96, 96),
+                    PixelFormat.Bgra8888,
+                    AlphaFormat.Opaque);
+
+                if (_useSlotBNext)
+                {
+                    _bitmapSlotB = targetBitmap;
+                }
+                else
+                {
+                    _bitmapSlotA = targetBitmap;
+                }
+            }
+
+            using (ILockedFramebuffer fb = targetBitmap.Lock())
+            {
+                int copyRowBytes = Math.Min(stride, fb.RowBytes);
+                if (stride == fb.RowBytes)
+                {
+                    Marshal.Copy(frame.Buffer, 0, fb.Address, copyRowBytes * height);
+                }
+                else
+                {
+                    for (int y = 0; y < height; y++)
+                    {
+                        Marshal.Copy(frame.Buffer, y * stride, IntPtr.Add(fb.Address, y * fb.RowBytes), copyRowBytes);
+                    }
+                }
+            }
+
+            PreviewPixelWidth = width;
+            PreviewPixelHeight = height;
+            PreviewBitmap = targetBitmap;
+            _useSlotBNext = !_useSlotBNext;
+            HasCapturedFrame = true;
+            FrameSequence++;
+
+            long nowTicks = Stopwatch.GetTimestamp();
+            double renderMs = Stopwatch.GetElapsedTime(renderStart, nowTicks).TotalMilliseconds;
+            _rollingRenderMs = _rollingRenderMs <= 0 ? renderMs : (_rollingRenderMs * 0.8) + (renderMs * 0.2);
+            _renderFrameCountWindow++;
+            double windowSec = Stopwatch.GetElapsedTime(_renderWindowStartTicks, nowTicks).TotalSeconds;
+            if (windowSec >= 0.5)
+            {
+                _rollingRenderFps = _renderFrameCountWindow / windowSec;
+                _renderFrameCountWindow = 0;
+                _renderWindowStartTicks = nowTicks;
+            }
+
+            _streamingCoordinator?.RecordRenderMetrics(
+                _rollingRenderFps,
+                _rollingRenderMs,
+                Interlocked.Read(ref _renderDroppedFrames));
+
+            // If a newer frame arrived while we blitted this one, schedule one immediate follow-up render
+            if (Volatile.Read(ref _pendingRenderFrame) is not null &&
+                Interlocked.CompareExchange(ref _renderScheduled, 1, 0) == 0)
+            {
+                Dispatcher.UIThread.Post(RenderLatestFrameOnUiThread, DispatcherPriority.Render);
+            }
+        }
+        catch (Exception ex)
+        {
+            Interlocked.Exchange(ref _renderScheduled, 0);
+            _logger.LogWarning(ex, "UI frame blit error.");
+        }
+        finally
+        {
+            if (frame is not null)
+            {
+                ArrayPool<byte>.Shared.Return(frame.Buffer);
+            }
+        }
+    }
+
+    private void ClearPendingRenderFrame()
+    {
+        PendingRenderFrame? stray = Interlocked.Exchange(ref _pendingRenderFrame, null);
+        if (stray is not null)
+        {
+            ArrayPool<byte>.Shared.Return(stray.Buffer);
+        }
+    }
+
+    private void ResetRenderBitmaps()
+    {
+        PreviewBitmap = null;
+        _bitmapSlotA?.Dispose();
+        _bitmapSlotA = null;
+        _bitmapSlotB?.Dispose();
+        _bitmapSlotB = null;
+        _useSlotBNext = false;
+    }
+
+    private void OnCaptureFaulted(object? sender, CaptureException ex)
+    {
+        Dispatcher.UIThread.Post(async () =>
+        {
+            await CleanupCaptureSessionAsync();
+            CaptureStatusText = $"Capture interrupted: {ex.Message}";
+            _toastAction(ex.Message, true);
+        });
+    }
+
+    partial void OnSelectedMonitorChanged(MonitorOptionItem? value)
+    {
+        OnPropertyChanged(nameof(CanSelectMonitor));
+        if (value is null)
+        {
+            return;
+        }
+
+        if (!IsCapturing && !IsStreaming)
+        {
+            ResolutionIndicator = $"{value.Monitor.Width}×{value.Monitor.Height} (Ready)";
+            return;
+        }
+
+        if (_suppressMonitorSelectionSync || !IsStreaming || _streamingCoordinator is null)
+        {
+            return;
+        }
+
+        if (IsHostSession)
+        {
+            _ = _streamingCoordinator.SwitchHostMonitorAsync(value.Monitor);
+        }
+        else if (IsViewerSession)
+        {
+            _ = _streamingCoordinator.SendSelectMonitorAsync(value.Monitor.MonitorId);
+        }
+    }
+
+    [RelayCommand]
+    private void ToggleFullScreen()
+    {
+        IsFullScreen = !IsFullScreen;
+        _windowStateService.SetFullScreen(IsFullScreen);
+    }
+
+    [RelayCommand]
+    private void ToggleDisplaySettings() => IsDisplaySettingsOpen = !IsDisplaySettingsOpen;
+
+    [RelayCommand]
+    private async Task ApplyDisplayPreferencesAsync()
+    {
+        var result = await _settingsService.UpdateAsync(s => s with
+        {
+            PreferredResolution = SelectedResolution,
+            PreferredFrameRate = SelectedFrameRate,
+            VideoQualityPreset = SelectedQualityPreset
+        });
+
+        if (_streamingCoordinator is { Role: WebRtcPeerRole.HostSender, IsStreaming: true })
+        {
+            await _streamingCoordinator.UpdateStreamQualityAsync(
+                SelectedResolution,
+                SelectedFrameRate,
+                SelectedQualityPreset);
+        }
+
+        UpdateTelemetryLabels();
+        IsDisplaySettingsOpen = false;
+        _toastAction(result.IsSuccess ? "Display preferences updated." : result.Error!.DisplayMessage, result.IsFailure);
+    }
+
+    [RelayCommand]
+    private async Task DisconnectAsync()
+    {
+        await StopStreamingAsync();
+        await StopCaptureAsync();
+
+        if (_lanSignaling is not null)
+        {
+            _lanSignaling.RemoteDisconnected -= OnRemoteSignalingDisconnected;
+            await _lanSignaling.SendSessionEndAsync("Session disconnected by user.");
+            await _lanSignaling.DisposeAsync();
+            _lanSignaling = null;
+        }
+
+        if (_session is null)
+        {
+            return;
+        }
+
+        if (_requestService.ActiveSession is not null)
+        {
+            var result = await _requestService.DisconnectActiveSessionAsync("Disconnected from session viewer.");
+            if (result.IsFailure)
+            {
+                _toastAction(result.Error!.DisplayMessage, true);
+            }
+            else
+            {
+                _toastAction("Remote session disconnected.", false);
+            }
+        }
+        else
+        {
+            // Viewer LAN session managed outside local incoming RequestService
+            if (_stateService.CanTransitionTo(ConnectionState.Disconnecting))
+            {
+                _stateService.TransitionTo(ConnectionState.Disconnecting, "Disconnecting LAN viewer session");
+                _stateService.TransitionTo(ConnectionState.Online, "LAN viewer session ended");
+            }
+
+            DetachSession();
+            LanViewerSessionDisconnected?.Invoke(this, EventArgs.Empty);
+            _toastAction("Remote WebRTC session disconnected.", false);
+        }
+    }
+}

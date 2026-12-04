@@ -1,0 +1,98 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- Spacing & Radius Tokens -->
+  <CornerRadius x:Key="RadiusSm">6</CornerRadius>
+  <CornerRadius x:Key="RadiusMd">8</CornerRadius>
+  <CornerRadius x:Key="RadiusLg">12</CornerRadius>
+  <CornerRadius x:Key="RadiusPill">999</CornerRadius>
+
+  <Thickness x:Key="CardPadding">20</Thickness>
+  <Thickness x:Key="CompactCardPadding">14</Thickness>
+  <Thickness x:Key="PagePadding">28,24,28,28</Thickness>
+
+  <x:Double x:Key="SidebarWidth">228</x:Double>
+  <x:Double x:Key="FontSizeCaption">12</x:Double>
+  <x:Double x:Key="FontSizeBody">13.5</x:Double>
+  <x:Double x:Key="FontSizeSubtitle">15</x:Double>
+  <x:Double x:Key="FontSizeTitle">18</x:Double>
+  <x:Double x:Key="FontSizePageTitle">22</x:Double>
+  <x:Double x:Key="FontSizeCode">20</x:Double>
+
+  <ResourceDictionary.ThemeDictionaries>
+    <!-- Default Light Theme -->
+    <ResourceDictionary x:Key="Light">
+      <SolidColorBrush x:Key="AppBackgroundBrush" Color="#F5F7FA" />
+      <SolidColorBrush x:Key="SidebarBackgroundBrush" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="SurfacePrimaryBrush" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="SurfaceSecondaryBrush" Color="#F1F5F9" />
+      <SolidColorBrush x:Key="SurfaceSubtleBrush" Color="#F8FAFC" />
+      <SolidColorBrush x:Key="SurfaceHoverBrush" Color="#EEF2F7" />
+
+      <SolidColorBrush x:Key="BorderSubtleBrush" Color="#E2E8F0" />
+      <SolidColorBrush x:Key="BorderStrongBrush" Color="#CBD5E1" />
+
+      <SolidColorBrush x:Key="TextPrimaryBrush" Color="#0F172A" />
+      <SolidColorBrush x:Key="TextSecondaryBrush" Color="#475569" />
+      <SolidColorBrush x:Key="TextMutedBrush" Color="#64748B" />
+      <SolidColorBrush x:Key="TextOnAccentBrush" Color="#FFFFFF" />
+
+      <SolidColorBrush x:Key="AccentPrimaryBrush" Color="#2563EB" />
+      <SolidColorBrush x:Key="AccentHoverBrush" Color="#1D4ED8" />
+      <SolidColorBrush x:Key="AccentPressedBrush" Color="#1E40AF" />
+      <SolidColorBrush x:Key="AccentSoftBrush" Color="#EFF6FF" />
+      <SolidColorBrush x:Key="AccentSoftBorderBrush" Color="#BFDBFE" />
+
+      <SolidColorBrush x:Key="SuccessBrush" Color="#15803D" />
+      <SolidColorBrush x:Key="SuccessSoftBrush" Color="#DCFCE7" />
+      <SolidColorBrush x:Key="WarningBrush" Color="#B45309" />
+      <SolidColorBrush x:Key="WarningSoftBrush" Color="#FEF3C7" />
+      <SolidColorBrush x:Key="DangerBrush" Color="#DC2626" />
+      <SolidColorBrush x:Key="DangerHoverBrush" Color="#B91C1C" />
+      <SolidColorBrush x:Key="DangerSoftBrush" Color="#FEE2E2" />
+
+      <SolidColorBrush x:Key="OfflineBrush" Color="#64748B" />
+      <SolidColorBrush x:Key="OfflineSoftBrush" Color="#F1F5F9" />
+      <SolidColorBrush x:Key="OverlayBackdropBrush" Color="#660F172A" />
+      <SolidColorBrush x:Key="CanvasSurfaceBrush" Color="#0F172A" />
+      <SolidColorBrush x:Key="CanvasCardBrush" Color="#1E293B" />
+    </ResourceDictionary>
+
+    <!-- Dark Theme -->
+    <ResourceDictionary x:Key="Dark">
+      <SolidColorBrush x:Key="AppBackgroundBrush" Color="#0B1120" />
+      <SolidColorBrush x:Key="SidebarBackgroundBrush" Color="#111827" />
+      <SolidColorBrush x:Key="SurfacePrimaryBrush" Color="#162032" />
+      <SolidColorBrush x:Key="SurfaceSecondaryBrush" Color="#1E293B" />
+      <SolidColorBrush x:Key="SurfaceSubtleBrush" Color="#131C2E" />
+      <SolidColorBrush x:Key="SurfaceHoverBrush" Color="#243247" />
+
+      <SolidColorBrush x:Key="BorderSubtleBrush" Color="#263348" />
+      <SolidColorBrush x:Key="BorderStrongBrush" Color="#334155" />
+
+      <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F1F5F9" />
+      <SolidColorBrush x:Key="TextSecondaryBrush" Color="#CBD5E1" />
+      <SolidColorBrush x:Key="TextMutedBrush" Color="#94A3B8" />
+      <SolidColorBrush x:Key="TextOnAccentBrush" Color="#FFFFFF" />
+
+      <SolidColorBrush x:Key="AccentPrimaryBrush" Color="#3B82F6" />
+      <SolidColorBrush x:Key="AccentHoverBrush" Color="#2563EB" />
+      <SolidColorBrush x:Key="AccentPressedBrush" Color="#1D4ED8" />
+      <SolidColorBrush x:Key="AccentSoftBrush" Color="#172554" />
+      <SolidColorBrush x:Key="AccentSoftBorderBrush" Color="#1D4ED8" />
+
+      <SolidColorBrush x:Key="SuccessBrush" Color="#4ADE80" />
+      <SolidColorBrush x:Key="SuccessSoftBrush" Color="#052E16" />
+      <SolidColorBrush x:Key="WarningBrush" Color="#FBBF24" />
+      <SolidColorBrush x:Key="WarningSoftBrush" Color="#451A03" />
+      <SolidColorBrush x:Key="DangerBrush" Color="#F87171" />
+      <SolidColorBrush x:Key="DangerHoverBrush" Color="#DC2626" />
+      <SolidColorBrush x:Key="DangerSoftBrush" Color="#450A0A" />
+
+      <SolidColorBrush x:Key="OfflineBrush" Color="#94A3B8" />
+      <SolidColorBrush x:Key="OfflineSoftBrush" Color="#1E293B" />
+      <SolidColorBrush x:Key="OverlayBackdropBrush" Color="#99020617" />
+      <SolidColorBrush x:Key="CanvasSurfaceBrush" Color="#020617" />
+      <SolidColorBrush x:Key="CanvasCardBrush" Color="#0F172A" />
+    </ResourceDictionary>
+  </ResourceDictionary.ThemeDictionaries>
+</ResourceDictionary>

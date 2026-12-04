@@ -1,0 +1,37 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.cache
+*.log
+TestResults/
+publish/
+artifacts/
+
+# C++ / Native
+build/
+cmake-build-*/
+*.dll
+*.so
+*.dylib
+*.pdb
+*.lib
+*.exp
+
+# Python / Backend
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# IDE & OS
+.vs/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak

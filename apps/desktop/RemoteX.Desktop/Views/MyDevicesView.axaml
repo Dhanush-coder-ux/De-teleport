@@ -1,0 +1,78 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:RemoteX.Desktop.ViewModels"
+             xmlns:domain="using:RemoteX.Domain.Entities"
+             xmlns:conv="using:RemoteX.Desktop.Converters"
+             x:Class="RemoteX.Desktop.Views.MyDevicesView"
+             x:DataType="vm:MyDevicesViewModel">
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="28,24,28,28" Spacing="20" MaxWidth="980">
+      <StackPanel Spacing="4">
+        <TextBlock Classes="page-title" Text="My Devices" />
+        <TextBlock Classes="muted" Text="Save frequently accessed Device IDs for quick connection. Every session still requires explicit host approval and a temporary access code." />
+      </StackPanel>
+
+      <!-- Add Device Card -->
+      <Border Classes="card">
+        <StackPanel Spacing="14">
+          <TextBlock Classes="section-title" Text="Add Device" />
+          <Grid ColumnDefinitions="200,14,*,14,*" RowDefinitions="Auto,Auto">
+            <TextBlock Grid.Row="0" Grid.Column="0" Classes="label" Text="Device ID" />
+            <TextBlock Grid.Row="0" Grid.Column="2" Classes="label" Text="Display Name" />
+            <TextBlock Grid.Row="0" Grid.Column="4" Classes="label" Text="Notes (optional)" />
+
+            <TextBox Grid.Row="1" Grid.Column="0" Margin="0,6,0,0" Classes="field"
+                     PlaceholderText="482-910-374" Text="{Binding NewDeviceId}" />
+            <TextBox Grid.Row="1" Grid.Column="2" Margin="0,6,0,0" Classes="field"
+                     PlaceholderText="Office Workstation" Text="{Binding NewDeviceLabel}" />
+            <TextBox Grid.Row="1" Grid.Column="4" Margin="0,6,0,0" Classes="field"
+                     PlaceholderText="Team support machine" Text="{Binding NewDeviceNotes}" />
+          </Grid>
+
+          <TextBlock Foreground="{DynamicResource DangerBrush}"
+                     IsVisible="{Binding ValidationError, Converter={x:Static conv:StringNotEmptyConverter.Instance}}"
+                     Text="{Binding ValidationError}" />
+
+          <StackPanel Orientation="Horizontal" Spacing="10">
+            <Button Classes="primary" Command="{Binding AddDeviceCommand}" Content="Save Device" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <Border Classes="card" IsVisible="{Binding IsEmpty}">
+        <TextBlock Classes="muted" HorizontalAlignment="Center" Margin="0,16"
+                   Text="No saved devices yet. Add a remote Device ID above to keep a quick shortcut." />
+      </Border>
+
+      <ItemsControl ItemsSource="{Binding Devices}" IsVisible="{Binding IsEmpty, Converter={x:Static conv:InverseBooleanConverter.Instance}}">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="domain:KnownDeviceRecord">
+            <Border Classes="card" Margin="0,0,0,10" Padding="16">
+              <Grid ColumnDefinitions="*,Auto,Auto">
+                <StackPanel Spacing="3">
+                  <TextBlock FontWeight="SemiBold" Text="{Binding Label}" />
+                  <TextBlock FontFamily="Cascadia Mono, Consolas, monospace" Classes="muted" Text="{Binding DeviceId}" />
+                  <TextBlock Classes="muted" Text="{Binding Notes}"
+                             IsVisible="{Binding Notes, Converter={x:Static conv:StringNotEmptyConverter.Instance}}" />
+                </StackPanel>
+
+                <Button Grid.Column="1" Classes="subtle" Margin="0,0,8,0"
+                        VerticalAlignment="Center"
+                        Command="{Binding $parent[UserControl].((vm:MyDevicesViewModel)DataContext).RemoveDeviceCommand}"
+                        CommandParameter="{Binding}">
+                  <PathIcon Data="{StaticResource IconTrash}" Width="15" Height="15" />
+                </Button>
+
+                <Button Grid.Column="2" Classes="primary"
+                        VerticalAlignment="Center"
+                        Command="{Binding $parent[UserControl].((vm:MyDevicesViewModel)DataContext).ConnectToDeviceCommand}"
+                        CommandParameter="{Binding}"
+                        Content="Connect" />
+              </Grid>
+            </Border>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

@@ -1,0 +1,66 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:RemoteX.Desktop.ViewModels"
+             xmlns:conv="using:RemoteX.Desktop.Converters"
+             x:Class="RemoteX.Desktop.Views.RemoteControlRequestOverlay"
+             x:DataType="vm:RemoteControlRequestViewModel">
+  <Border Background="{DynamicResource OverlayBackdropBrush}">
+    <Border Classes="card"
+            Width="460"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
+            Padding="24">
+      <StackPanel Spacing="16">
+        <Grid ColumnDefinitions="Auto,*">
+          <Border Width="40" Height="40" CornerRadius="8" Background="{DynamicResource WarningSoftBrush}">
+            <PathIcon Data="{StaticResource IconShield}" Width="20" Height="20"
+                      Foreground="{DynamicResource WarningBrush}" />
+          </Border>
+          <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center" Spacing="2">
+            <TextBlock Classes="section-title" Text="Remote Control Permission Request" />
+            <TextBlock Classes="muted" Text="Remote input is disabled until you explicitly allow it." />
+          </StackPanel>
+        </Grid>
+
+        <Border Classes="card-subtle">
+          <StackPanel Spacing="8">
+            <Grid ColumnDefinitions="130,*">
+              <TextBlock Classes="label" Text="Controlling Peer" />
+              <TextBlock Grid.Column="1" FontWeight="SemiBold" Text="{Binding RequesterName}" />
+            </Grid>
+            <Grid ColumnDefinitions="130,*">
+              <TextBlock Classes="label" Text="Device ID" />
+              <TextBlock Grid.Column="1" FontFamily="Cascadia Mono, Consolas, monospace" FontWeight="SemiBold" Text="{Binding RequesterDeviceId}" />
+            </Grid>
+          </StackPanel>
+        </Border>
+
+        <Border Background="{DynamicResource WarningSoftBrush}"
+                CornerRadius="8"
+                Padding="12">
+          <TextBlock FontSize="12.5"
+                     Foreground="{DynamicResource TextPrimaryBrush}"
+                     TextWrapping="Wrap"
+                     Text="Allowing grants keyboard and mouse control of this computer. You can click Stop Remote Control at any time to revoke immediately." />
+        </Border>
+
+        <Grid ColumnDefinitions="*,12,*">
+          <Button Grid.Column="0"
+                  Classes="danger"
+                  HorizontalAlignment="Stretch"
+                  HorizontalContentAlignment="Center"
+                  IsEnabled="{Binding IsProcessing, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
+                  Command="{Binding DenyCommand}"
+                  Content="Deny Control" />
+          <Button Grid.Column="2"
+                  Classes="primary"
+                  HorizontalAlignment="Stretch"
+                  HorizontalContentAlignment="Center"
+                  IsEnabled="{Binding IsProcessing, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
+                  Command="{Binding AllowCommand}"
+                  Content="Allow Remote Control" />
+        </Grid>
+      </StackPanel>
+    </Border>
+  </Border>
+</UserControl>

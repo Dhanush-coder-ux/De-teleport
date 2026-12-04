@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>RemoteX.UnitTests</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\core\RemoteX.Core\RemoteX.Core.csproj" />
+    <ProjectReference Include="..\..\core\RemoteX.Domain\RemoteX.Domain.csproj" />
+    <ProjectReference Include="..\..\core\RemoteX.Contracts\RemoteX.Contracts.csproj" />
+    <ProjectReference Include="..\..\core\RemoteX.Application\RemoteX.Application.csproj" />
+    <ProjectReference Include="..\..\core\RemoteX.Infrastructure\RemoteX.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\engines\RemoteX.Capture\RemoteX.Capture.csproj" />
+    <ProjectReference Include="..\..\engines\RemoteX.Input\RemoteX.Input.csproj" />
+    <ProjectReference Include="..\..\engines\RemoteX.Codec\RemoteX.Codec.csproj" />
+    <ProjectReference Include="..\..\engines\RemoteX.WebRTC\RemoteX.WebRTC.csproj" />
+    <ProjectReference Include="..\..\apps\desktop\RemoteX.Desktop\RemoteX.Desktop.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+    <PackageReference Include="coverlet.collector" />
+  </ItemGroup>
+</Project>

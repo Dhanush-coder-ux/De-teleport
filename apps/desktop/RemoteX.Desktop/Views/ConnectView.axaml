@@ -1,0 +1,97 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:RemoteX.Desktop.ViewModels"
+             xmlns:conv="using:RemoteX.Desktop.Converters"
+             x:Class="RemoteX.Desktop.Views.ConnectView"
+             x:DataType="vm:ConnectViewModel">
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="28,24,28,28" Spacing="20" MaxWidth="640">
+      <StackPanel Spacing="4">
+        <TextBlock Classes="page-title" Text="Connect to Remote Device" />
+        <TextBlock Classes="muted" Text="Initiate an authenticated remote session. The remote host must explicitly approve every request." />
+      </StackPanel>
+
+      <Border Classes="card">
+        <StackPanel Spacing="16">
+          <StackPanel Spacing="6">
+            <TextBlock Classes="label" Text="Remote Device ID" />
+            <TextBox Classes="field"
+                     IsEnabled="{Binding IsConnecting, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
+                     PlaceholderText="e.g. 482-910-374"
+                     Text="{Binding RemoteDeviceId}" />
+          </StackPanel>
+
+          <StackPanel Spacing="6">
+            <TextBlock Classes="label" Text="Temporary Access Code" />
+            <TextBox Classes="field"
+                     IsEnabled="{Binding IsConnecting, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
+                     PlaceholderText="e.g. K7M9-P2XQ"
+                     Text="{Binding AccessCode}" />
+          </StackPanel>
+
+          <StackPanel Spacing="6">
+            <TextBlock Classes="label" Text="Direct LAN Endpoint (IP:Port — optional for live WebRTC streaming)" />
+            <TextBox Classes="field"
+                     IsEnabled="{Binding IsConnecting, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
+                     PlaceholderText="e.g. 10.211.165.101:47920 (leave blank for Mock M1 test)"
+                     Text="{Binding LanHostEndpoint}" />
+          </StackPanel>
+
+          <StackPanel Spacing="6">
+            <TextBlock Classes="label" Text="Host TLS SHA-256 Fingerprint (optional certificate pinning)" />
+            <TextBox Classes="field"
+                     IsEnabled="{Binding IsConnecting, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
+                     PlaceholderText="Paste host TLS SHA-256 fingerprint to verify peer certificate"
+                     Text="{Binding ExpectedTlsFingerprint}" />
+          </StackPanel>
+
+          <!-- Progress panel -->
+          <Border Classes="card-subtle" IsVisible="{Binding IsConnecting}">
+            <StackPanel Spacing="10">
+              <TextBlock FontWeight="SemiBold" Text="Establishing Session..." />
+              <ProgressBar IsIndeterminate="True" Height="4" />
+              <TextBlock Classes="muted" Text="{Binding ProgressMessage}" />
+            </StackPanel>
+          </Border>
+
+          <!-- Error message -->
+          <Border Background="{DynamicResource DangerSoftBrush}"
+                  CornerRadius="8"
+                  Padding="12"
+                  IsVisible="{Binding ErrorMessage, Converter={x:Static conv:StringNotEmptyConverter.Instance}}">
+            <TextBlock Foreground="{DynamicResource DangerBrush}"
+                       TextWrapping="Wrap"
+                       Text="{Binding ErrorMessage}" />
+          </Border>
+
+          <StackPanel Orientation="Horizontal" Spacing="10">
+            <Button Classes="primary"
+                    IsVisible="{Binding IsConnecting, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
+                    Command="{Binding ConnectCommand}"
+                    Content="Connect Now" />
+            <Button Classes="danger"
+                    IsVisible="{Binding IsConnecting}"
+                    Command="{Binding CancelConnectionCommand}"
+                    Content="Cancel Connection" />
+            <Button Classes="secondary"
+                    IsEnabled="{Binding IsConnecting, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
+                    Command="{Binding BackToHomeCommand}"
+                    Content="Back to Dashboard" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <Border Classes="card-subtle">
+        <StackPanel Spacing="6">
+          <TextBlock Classes="label" Text="Development Mock Transport Rules (Milestone 1)" />
+          <TextBlock Classes="muted" TextWrapping="Wrap"
+                     Text="• Any valid 9-digit ID + 8-character code (e.g. 482-910-374 / K7M9-P2XQ) approves after a brief handshake delay." />
+          <TextBlock Classes="muted" TextWrapping="Wrap"
+                     Text="• IDs ending in -000 simulate a remote peer rejecting the request." />
+          <TextBlock Classes="muted" TextWrapping="Wrap"
+                     Text="• IDs ending in -999 simulate an offline or unreachable remote device." />
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

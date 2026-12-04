@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>RemoteX.Contracts</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\RemoteX.Core\RemoteX.Core.csproj" />
+    <ProjectReference Include="..\RemoteX.Domain\RemoteX.Domain.csproj" />
+  </ItemGroup>
+</Project>

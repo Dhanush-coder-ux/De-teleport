@@ -1,0 +1,178 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:RemoteX.Desktop.ViewModels"
+        xmlns:views="using:RemoteX.Desktop.Views"
+        xmlns:conv="using:RemoteX.Desktop.Converters"
+        x:Class="RemoteX.Desktop.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="RemoteX"
+        Width="1180"
+        Height="760"
+        MinWidth="920"
+        MinHeight="620"
+        Background="{DynamicResource AppBackgroundBrush}"
+        WindowStartupLocation="CenterScreen">
+  <Grid>
+    <Grid ColumnDefinitions="228,*">
+
+      <!-- Left Sidebar Navigation -->
+      <Border Grid.Column="0"
+              Background="{DynamicResource SidebarBackgroundBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}"
+              BorderThickness="0,0,1,0"
+              Padding="14,18">
+        <Grid RowDefinitions="Auto,*,Auto">
+
+          <!-- Brand Logo & Name -->
+          <StackPanel Orientation="Horizontal" Spacing="10" Margin="6,2,6,22">
+            <Border Width="34" Height="34" CornerRadius="8" Background="{DynamicResource AccentPrimaryBrush}">
+              <PathIcon Data="{StaticResource IconShield}" Width="18" Height="18" Foreground="#FFFFFF" />
+            </Border>
+            <StackPanel VerticalAlignment="Center" Spacing="1">
+              <TextBlock FontSize="16" FontWeight="Bold" Text="RemoteX" />
+              <TextBlock FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Text="Desktop Edition" />
+            </StackPanel>
+          </StackPanel>
+
+          <!-- Navigation Links -->
+          <StackPanel Grid.Row="1" Spacing="4">
+            <Button Classes="nav-item"
+                    Classes.active="{Binding IsHomeSelected}"
+                    Command="{Binding NavigateCommand}"
+                    CommandParameter="{x:Static vm:NavigationSection.Home}">
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <PathIcon Data="{StaticResource IconHome}" Width="16" Height="16" />
+                <TextBlock Text="Home" />
+              </StackPanel>
+            </Button>
+
+            <Button Classes="nav-item"
+                    Classes.active="{Binding IsRecentSelected}"
+                    Command="{Binding NavigateCommand}"
+                    CommandParameter="{x:Static vm:NavigationSection.RecentSessions}">
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <PathIcon Data="{StaticResource IconHistory}" Width="16" Height="16" />
+                <TextBlock Text="Recent Sessions" />
+              </StackPanel>
+            </Button>
+
+            <Button Classes="nav-item"
+                    Classes.active="{Binding IsDevicesSelected}"
+                    Command="{Binding NavigateCommand}"
+                    CommandParameter="{x:Static vm:NavigationSection.MyDevices}">
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <PathIcon Data="{StaticResource IconDevices}" Width="16" Height="16" />
+                <TextBlock Text="My Devices" />
+              </StackPanel>
+            </Button>
+
+            <Button Classes="nav-item"
+                    Classes.active="{Binding IsSettingsSelected}"
+                    Command="{Binding NavigateCommand}"
+                    CommandParameter="{x:Static vm:NavigationSection.Settings}">
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <PathIcon Data="{StaticResource IconSettings}" Width="16" Height="16" />
+                <TextBlock Text="Settings" />
+              </StackPanel>
+            </Button>
+
+            <Button Classes="nav-item"
+                    Classes.active="{Binding IsAboutSelected}"
+                    Command="{Binding NavigateCommand}"
+                    CommandParameter="{x:Static vm:NavigationSection.About}">
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <PathIcon Data="{StaticResource IconInfo}" Width="16" Height="16" />
+                <TextBlock Text="About RemoteX" />
+              </StackPanel>
+            </Button>
+          </StackPanel>
+
+          <!-- Footer status -->
+          <Border Grid.Row="2" Classes="card-subtle" Padding="10,8">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Ellipse Width="8" Height="8" VerticalAlignment="Center"
+                       Fill="{Binding ConnectionState, Converter={x:Static conv:ConnectionStateBrushConverter.Foreground}}" />
+              <TextBlock FontSize="12" FontWeight="Medium" Text="{Binding ConnectionState}" />
+            </StackPanel>
+          </Border>
+        </Grid>
+      </Border>
+
+      <!-- Main Workspace Area -->
+      <Grid Grid.Column="1" RowDefinitions="Auto,*">
+
+        <!-- Mandatory Active Session Security Indicator Banner -->
+        <Border Grid.Row="0"
+                IsVisible="{Binding HasActiveSession}"
+                Background="{DynamicResource SuccessSoftBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                BorderThickness="0,0,0,1"
+                Padding="20,10">
+          <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto">
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+              <Ellipse Width="9" Height="9" Fill="{DynamicResource SuccessBrush}" />
+              <TextBlock FontWeight="SemiBold"
+                         Foreground="{DynamicResource SuccessBrush}"
+                         Text="{Binding ActiveSessionBannerText}" />
+            </StackPanel>
+            <Border Grid.Column="1"
+                    Classes="badge"
+                    Margin="0,0,8,0"
+                    IsVisible="{Binding IsHostRemoteControlActive}"
+                    Background="{DynamicResource WarningSoftBrush}">
+              <TextBlock FontSize="12" FontWeight="SemiBold"
+                         Foreground="{DynamicResource WarningBrush}"
+                         Text="Viewer Controlling Keyboard &amp; Mouse" />
+            </Border>
+            <Button Grid.Column="2" Classes="danger" Margin="0,0,8,0"
+                    IsVisible="{Binding IsHostRemoteControlActive}"
+                    Command="{Binding StopRemoteControlFromBannerCommand}"
+                    Content="Stop Remote Control" />
+            <Button Grid.Column="3" Classes="secondary" Margin="0,0,8,0"
+                    Command="{Binding OpenActiveSessionViewerCommand}"
+                    Content="Open Session Viewer" />
+            <Button Grid.Column="4" Classes="danger"
+                    Command="{Binding DisconnectBannerSessionCommand}"
+                    Content="Disconnect" />
+          </Grid>
+        </Border>
+
+        <!-- Active Page Content -->
+        <ContentControl Grid.Row="1" Content="{Binding CurrentPage}" />
+      </Grid>
+    </Grid>
+
+    <!-- Toast Notification Banner -->
+    <Border IsVisible="{Binding HasToast}"
+            HorizontalAlignment="Right"
+            VerticalAlignment="Bottom"
+            Margin="24"
+            MaxWidth="420"
+            Background="{DynamicResource SurfacePrimaryBrush}"
+            BorderBrush="{DynamicResource BorderStrongBrush}"
+            BorderThickness="1"
+            CornerRadius="8"
+            Padding="14,10">
+      <Grid ColumnDefinitions="*,Auto" >
+        <TextBlock VerticalAlignment="Center"
+                   TextWrapping="Wrap"
+                   FontWeight="Medium"
+                   Text="{Binding ToastMessage}" />
+        <Button Grid.Column="1" Classes="subtle" Margin="10,0,0,0"
+                Command="{Binding DismissToastCommand}">
+          <PathIcon Data="{StaticResource IconClose}" Width="12" Height="12" />
+        </Button>
+      </Grid>
+    </Border>
+
+    <!-- Incoming Connection Consent Dialog Overlay -->
+    <Panel IsVisible="{Binding ActiveIncomingRequest, Converter={x:Static ObjectConverters.IsNotNull}}">
+      <views:IncomingRequestOverlay DataContext="{Binding ActiveIncomingRequest}" />
+    </Panel>
+
+    <!-- Incoming Remote Control Permission Dialog Overlay -->
+    <Panel IsVisible="{Binding ActiveControlRequest, Converter={x:Static ObjectConverters.IsNotNull}}">
+      <views:RemoteControlRequestOverlay DataContext="{Binding ActiveControlRequest}" />
+    </Panel>
+  </Grid>
+</Window>

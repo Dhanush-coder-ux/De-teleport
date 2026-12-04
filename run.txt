@@ -1,0 +1,7 @@
+$env:DOTNET_ROOT = "C:\Users\Dhanush Kumar\.dotnet"
+
+dotnet apps/desktop/RemoteX.Desktop/bin/Debug/net10.0/RemoteX.Desktop.dll
+
+D:\Remote-Pc\apps\desktop\RemoteX.Desktop\bin\Debug\net10.0\RemoteX.Desktop.exe
+
+ dotnet publish apps/desktop/RemoteX.Desktop/RemoteX.Desktop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false

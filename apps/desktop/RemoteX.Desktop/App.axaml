@@ -1,0 +1,44 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:RemoteX.Desktop.ViewModels"
+             xmlns:views="using:RemoteX.Desktop.Views"
+             x:Class="RemoteX.Desktop.App"
+             RequestedThemeVariant="Light">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceInclude Source="avares://RemoteX.Desktop/Styles/DesignTokens.axaml" />
+        <ResourceInclude Source="avares://RemoteX.Desktop/Styles/Icons.axaml" />
+      </ResourceDictionary.MergedDictionaries>
+    </ResourceDictionary>
+  </Application.Resources>
+
+  <Application.Styles>
+    <FluentTheme />
+    <StyleInclude Source="avares://RemoteX.Desktop/Styles/ComponentStyles.axaml" />
+  </Application.Styles>
+
+  <Application.DataTemplates>
+    <DataTemplate DataType="vm:HomeViewModel">
+      <views:HomeView />
+    </DataTemplate>
+    <DataTemplate DataType="vm:ConnectViewModel">
+      <views:ConnectView />
+    </DataTemplate>
+    <DataTemplate DataType="vm:RecentSessionsViewModel">
+      <views:RecentSessionsView />
+    </DataTemplate>
+    <DataTemplate DataType="vm:MyDevicesViewModel">
+      <views:MyDevicesView />
+    </DataTemplate>
+    <DataTemplate DataType="vm:SettingsViewModel">
+      <views:SettingsView />
+    </DataTemplate>
+    <DataTemplate DataType="vm:AboutViewModel">
+      <views:AboutView />
+    </DataTemplate>
+    <DataTemplate DataType="vm:SessionViewerViewModel">
+      <views:SessionViewerView />
+    </DataTemplate>
+  </Application.DataTemplates>
+</Application>

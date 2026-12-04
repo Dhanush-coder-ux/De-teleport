@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>RemoteX.Codec</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\core\RemoteX.Core\RemoteX.Core.csproj" />
+    <ProjectReference Include="..\..\core\RemoteX.Domain\RemoteX.Domain.csproj" />
+    <ProjectReference Include="..\..\core\RemoteX.Contracts\RemoteX.Contracts.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('..\RemoteX.Native\runtimes\win-x64\native\RemoteX.Native.dll')">
+    <Content Include="..\RemoteX.Native\runtimes\win-x64\native\RemoteX.Native.dll">
+      <Link>RemoteX.Native.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\RemoteX.Native\runtimes\win-x64\native\RemoteX.Native.dll">
+      <Link>runtimes\win-x64\native\RemoteX.Native.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+</Project>

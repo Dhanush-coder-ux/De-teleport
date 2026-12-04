@@ -1,0 +1,77 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:RemoteX.Desktop.ViewModels"
+             xmlns:conv="using:RemoteX.Desktop.Converters"
+             x:Class="RemoteX.Desktop.Views.IncomingRequestOverlay"
+             x:DataType="vm:IncomingRequestViewModel">
+  <Border Background="{DynamicResource OverlayBackdropBrush}">
+    <Border Classes="card"
+            Width="460"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
+            Padding="24">
+      <StackPanel Spacing="16">
+        <Grid ColumnDefinitions="Auto,*,Auto">
+          <Border Width="40" Height="40" CornerRadius="8" Background="{DynamicResource AccentSoftBrush}">
+            <PathIcon Data="{StaticResource IconShield}" Width="20" Height="20"
+                      Foreground="{DynamicResource AccentPrimaryBrush}" />
+          </Border>
+          <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center" Spacing="2">
+            <TextBlock Classes="section-title" Text="Incoming Remote Session Request" />
+            <TextBlock Classes="muted" Text="Explicit host approval is required before access begins." />
+          </StackPanel>
+          <Border Grid.Column="2" Classes="badge" Background="{DynamicResource WarningSoftBrush}" VerticalAlignment="Top"
+                  IsVisible="{Binding IsMockSimulation}">
+            <TextBlock FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource WarningBrush}" Text="Mock Peer" />
+          </Border>
+        </Grid>
+
+        <Border Classes="card-subtle">
+          <StackPanel Spacing="8">
+            <Grid ColumnDefinitions="130,*">
+              <TextBlock Classes="label" Text="Requesting Device" />
+              <TextBlock Grid.Column="1" FontWeight="SemiBold" Text="{Binding RequesterName}" />
+            </Grid>
+            <Grid ColumnDefinitions="130,*">
+              <TextBlock Classes="label" Text="Device ID" />
+              <TextBlock Grid.Column="1" FontFamily="Cascadia Mono, Consolas, monospace" FontWeight="SemiBold" Text="{Binding RequesterDeviceId}" />
+            </Grid>
+            <Grid ColumnDefinitions="130,*">
+              <TextBlock Classes="label" Text="Operating System" />
+              <TextBlock Grid.Column="1" Text="{Binding RequesterOs}" />
+            </Grid>
+            <Grid ColumnDefinitions="130,*">
+              <TextBlock Classes="label" Text="Client Version" />
+              <TextBlock Grid.Column="1" Text="{Binding RequesterAppVersion}" />
+            </Grid>
+          </StackPanel>
+        </Border>
+
+        <StackPanel Spacing="6">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Classes="label" Text="Request Expiration Countdown" />
+            <TextBlock Grid.Column="1" FontWeight="SemiBold" Text="{Binding RemainingSeconds, StringFormat={}{0}s remaining}" />
+          </Grid>
+          <ProgressBar Minimum="0" Maximum="1" Value="{Binding RemainingProgress}" Height="6" />
+        </StackPanel>
+
+        <Grid ColumnDefinitions="*,12,*">
+          <Button Grid.Column="0"
+                  Classes="danger"
+                  HorizontalAlignment="Stretch"
+                  HorizontalContentAlignment="Center"
+                  IsEnabled="{Binding IsProcessing, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
+                  Command="{Binding RejectCommand}"
+                  Content="Reject Request" />
+          <Button Grid.Column="2"
+                  Classes="primary"
+                  HorizontalAlignment="Stretch"
+                  HorizontalContentAlignment="Center"
+                  IsEnabled="{Binding IsProcessing, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
+                  Command="{Binding AcceptCommand}"
+                  Content="Accept &amp; Start Session" />
+        </Grid>
+      </StackPanel>
+    </Border>
+  </Border>
+</UserControl>

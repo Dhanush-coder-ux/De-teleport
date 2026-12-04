@@ -1,0 +1,48 @@
+# RemoteX Engineering Roadmap
+
+## Milestone 1: Desktop Foundation — **Completed**
+- [x] Modular .NET 10 monorepo & solution (`RemoteX.sln`)
+- [x] `DeviceIdentityService` (cryptographically random non-hardware ID + atomic JSON persistence)
+- [x] `PairingCodeService` (8-char single-use expiring tokens, constant-time compare, zero secret logging)
+- [x] `ClipboardService` (Avalonia TopLevel clipboard with error handling & user toast feedback)
+- [x] `ConnectionStateService` (8-state deterministic transition machine)
+- [x] `ConnectionRequestService` & `MockConnectionService` (incoming/outgoing validation, explicit host approval, rejection, cancellation, expiration, disconnection)
+- [x] Avalonia UI 12.2.1 desktop client (Light-by-default & Dark theme tokens, Sidebar navigation, Home Dashboard, Connect screen, Incoming Request consent dialog, Session Viewer scaffold, Recent Sessions, My Devices, Settings, About)
+- [x] Global exception handling, structured JSONL file logging, graceful shutdown
+- [x] Unit, integration, and security test suites
+
+## Milestone 2: Screen Capture — **Completed (Windows)**
+- [x] C++20 native capture library (`RemoteX.Native.dll`) with pure C ABI via CMake/MSVC
+- [x] Windows Graphics Capture (WGC) primary adapter (`CreateFreeThreaded` + `ID3D11Texture2D` staging)
+- [x] DXGI Desktop Duplication (`IDXGIOutputDuplication`) fallback adapter
+- [x] `IMonitorProvider`, `IScreenCaptureService`, `IScreenCaptureSession`, `PooledCapturedFrame`, `BoundedFrameDispatcher`
+- [x] Capture FPS, frame drops, and rolling latency metrics (`CapturePerformanceTracker`)
+- [x] Real local BGRA32 capture preview in `RemoteX.Desktop` Session Viewer (`WriteableBitmap` + `LiveBitmapView`)
+
+## Milestone 3: Real-Time Streaming — **Completed (Windows + LAN WebRTC)**
+- [x] `SIPSorcery 10.0.17` WebRTC peer transport (`DTLS-SRTP`, `ICE/STUN/TURN`, RFC 6184 H.264 RTP, `RTCDataChannel`, RTCP & DataChannel RTT telemetry)
+- [x] Windows Media Foundation H.264 hardware/software encoder & decoder (`mf_h264_encoder.cpp`, `mf_h264_decoder.cpp`) with dynamic resolution handling & keyframe recovery
+- [x] D3D11 GPU-direct `ID3D11VideoProcessor` (`BGRA8 -> NV12 -> MFCreateDXGISurfaceBuffer`) path + CPU fallback
+- [x] `AdaptiveBitrateController` and `StreamingSessionCoordinator` with bounded frame queues
+- [x] Authenticated TLS LAN signaling (`AuthenticatedLanSignalingServer` / `Client`) enforcing explicit host consent
+- [x] Live WebRTC streaming UI & telemetry inside `SessionViewer` + STUN/TURN settings
+
+## Milestone 4: Remote Input
+- [ ] Authorized Windows `SendInput` injector behind `IInputInjector` with coordinate scaling & modifier key mapping
+
+## Milestone 5: Advanced Features
+- [ ] Clipboard sync, authenticated file transfer (size/path restrictions), remote audio, multi-monitor switching
+
+## Milestone 6: Backend & Relay Infrastructure
+- [ ] FastAPI signaling server, PostgreSQL + Alembic, Redis presence, `coturn` STUN/TURN deployment
+
+## Milestone 7: Cross-Platform Native Parity
+- [ ] macOS (`ScreenCaptureKit`, `VideoToolbox`, `CGEvent`) and Linux (`PipeWire`, `VA-API`, `libei`) adapters
+
+## Milestone 8: Release Engineering
+- [ ] Installers, code signing, auto-updater, privacy-preserving diagnostics, security audit
+
+## Known Milestone 1 Limitations
+- Uses `MockConnectionService` for local connection workflow simulation; no network sockets, signaling server, or video frame streaming yet.
+- Minimize-to-tray preference is persisted and window minimize is wired, while native OS system tray icon integration is deferred to Milestone 2/8.
+- Multi-monitor selector in the Session Viewer is a placeholder until Milestone 5.
