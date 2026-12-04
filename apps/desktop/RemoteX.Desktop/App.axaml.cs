@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using RemoteX.Application;
+using RemoteX.Backend;
 using RemoteX.Capture;
 using RemoteX.Codec;
 using RemoteX.Contracts.Services;
@@ -83,7 +84,8 @@ public sealed partial class App : global::Avalonia.Application
             .AddRemoteXInputModule()
             .AddRemoteXCodecModule()
             .AddRemoteXTransferModule()
-            .AddRemoteXWebRtcModule();
+            .AddRemoteXWebRtcModule()
+            .AddRemoteXBackendModule();
 
         services.AddSingleton<IClipboardService, AvaloniaClipboardService>();
         services.AddSingleton<IFileDialogService, AvaloniaFileDialogService>();

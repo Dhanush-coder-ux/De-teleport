@@ -4,9 +4,12 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using RemoteX.Contracts.Engines;
 using RemoteX.Contracts.Services;
+using RemoteX.Core.Errors;
+using RemoteX.Core.Results;
 using RemoteX.Desktop.Services;
 using RemoteX.Domain.Entities;
 using RemoteX.Domain.Enums;
+using RemoteX.Domain.ValueObjects;
 using RemoteX.WebRTC.Signaling;
 
 namespace RemoteX.Desktop.ViewModels;
@@ -18,6 +21,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
     private readonly ISettingsService _settingsService;
     private readonly IThemeService _themeService;
     private readonly AuthenticatedLanSignalingServer _lanServer;
+    private readonly IBackendSessionService _backendSessions;
+    private readonly IBackendDeviceService _backendDevices;
+    private readonly IBackendSignalingClient _backendSignaling;
+    private readonly IDeviceIdentityService _identityService;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<MainWindowViewModel> _logger;
 
@@ -84,6 +91,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
         IMonitorProvider monitorProvider,
         IScreenCaptureService screenCaptureService,
         AuthenticatedLanSignalingServer lanServer,
+        IBackendApiClient backendApiClient,
+        IBackendAuthenticationService backendAuth,
+        IBackendDeviceService backendDevices,
+        IBackendSessionService backendSessions,
+        IBackendSignalingClient backendSignaling,
         IServiceProvider serviceProvider,
         TimeProvider timeProvider,
         ILoggerFactory loggerFactory,
@@ -94,6 +106,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
         _settingsService = settingsService;
         _themeService = themeService;
         _lanServer = lanServer;
+        _backendSessions = backendSessions;
+        _backendDevices = backendDevices;
+        _backendSignaling = backendSignaling;
+        _identityService = identityService;
         _timeProvider = timeProvider;
         _logger = logger;
 
@@ -108,7 +124,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
             knownDeviceService, identityService, timeProvider, NavigateTo, ShowToast);
 
         SettingsViewModel = new SettingsViewModel(
-            settingsService, recentSessionService, themeService, ShowToast);
+            settingsService, recentSessionService, themeService, identityService,
+            backendApiClient, backendAuth, backendDevices, backendSignaling, ShowToast);
 
         AboutViewModel = new AboutViewModel();
 
@@ -117,10 +134,14 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
             requestService,
             stateService,
             settingsService,
+            backendAuth,
+            backendDevices,
+            backendSessions,
+            backendSignaling,
             loggerFactory,
             NavigateTo,
             ShowToast,
-            OnLanViewerSessionApproved);
+            OnViewerStreamingApproved);
 
         SessionViewerViewModel = new SessionViewerViewModel(
             requestService,
@@ -142,6 +163,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
         _requestService.SessionStarted += OnSessionStarted;
         _requestService.SessionEnded += OnSessionEnded;
         _lanServer.AuthenticatedSessionReady += OnLanAuthenticatedSessionReady;
+        _backendSignaling.IncomingSessionInviteReceived += OnBackendIncomingInviteReceived;
+        _backendSignaling.SessionEndedReceived += OnBackendSessionEndedReceived;
 
         SessionViewerViewModel.HostControlPromptChanged += (_, prompt) =>
             DispatchToUi(() => ActiveControlRequest = prompt);
@@ -332,14 +355,110 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
         });
     }
 
-    private void OnLanViewerSessionApproved(ConnectionSession session, LanSignalingSession signaling)
+    private void OnViewerStreamingApproved(ConnectionSession session, ISignalingChannel signaling)
     {
         DispatchToUi(async () =>
         {
             HasActiveSession = true;
             ActiveSessionBannerText = $"Active WebRTC session with {session.RemoteDeviceId} (Viewer)";
             NavigateTo(NavigationSection.SessionViewer, null);
-            await SessionViewerViewModel.AttachLanStreamingSessionAsync(session, signaling);
+            await SessionViewerViewModel.AttachStreamingSessionAsync(session, signaling);
+        });
+    }
+
+    private void OnBackendIncomingInviteReceived(object? sender, BackendIncomingInvite invite)
+    {
+        DispatchToUi(async () =>
+        {
+            if (HasActiveSession || ActiveIncomingRequest is not null)
+            {
+                await _backendSessions.RejectSessionAsync(
+                    invite.SessionId, _backendDevices.CurrentDevice?.Id, "Host busy in another session.");
+                return;
+            }
+
+            var idRes = await _identityService.GetOrCreateIdentityAsync();
+            DeviceId localId = idRes.Value?.DeviceId
+                ?? (_backendDevices.CurrentDevice is not null && DeviceId.TryParse(_backendDevices.CurrentDevice.DeviceCode, out DeviceId parsedLocal)
+                    ? parsedLocal
+                    : DeviceId.GenerateRandom());
+            DeviceId requesterId = DeviceId.TryParse(invite.ViewerDeviceCode, out DeviceId parsedViewer)
+                ? parsedViewer
+                : DeviceId.GenerateRandom();
+
+            var request = new ConnectionRequest(
+                invite.SessionId,
+                requesterId,
+                localId,
+                ConnectionDirection.Incoming,
+                _timeProvider.GetUtcNow(),
+                invite.ExpiresAtUtc,
+                requesterInfo: new RemoteDeviceInfo(requesterId, invite.ViewerName, "RemoteX Peer", "0.6.0", IsMockPeer: false),
+                requiresPairingCode: false,
+                isMockSimulation: false);
+            request.MarkAwaitingApproval();
+
+            ActiveIncomingRequest = new IncomingRequestViewModel(
+                request,
+                _requestService,
+                _timeProvider,
+                ShowToast,
+                customApproveAction: async () =>
+                {
+                    if (_backendDevices.CurrentDevice is null)
+                    {
+                        return OperationResult.Failure(ErrorCode.TransportFailure, "Device unavailable.");
+                    }
+                    var acceptRes = await _backendSessions.AcceptSessionAsync(invite.SessionId, _backendDevices.CurrentDevice.Id);
+                    if (acceptRes.IsFailure)
+                    {
+                        DispatchToUi(() => ActiveIncomingRequest = null);
+                        return OperationResult.Failure(acceptRes.Error!);
+                    }
+
+                    ISignalingChannel channel = _backendSignaling.CreateSessionChannel(invite.SessionId);
+                    var approval = new ConnectionApproval(invite.SessionId, localId, _timeProvider.GetUtcNow());
+                    var session = new ConnectionSession(
+                        invite.SessionId,
+                        invite.SessionId,
+                        localId,
+                        requesterId,
+                        ConnectionDirection.Incoming,
+                        approval,
+                        _timeProvider.GetUtcNow(),
+                        _timeProvider.GetUtcNow().AddHours(4),
+                        request.RequesterInfo,
+                        isMockSession: false);
+
+                    DispatchToUi(async () =>
+                    {
+                        ActiveIncomingRequest = null;
+                        HasActiveSession = true;
+                        ActiveSessionBannerText = $"Active WebRTC session with {requesterId} (Incoming)";
+                        NavigateTo(NavigationSection.SessionViewer, null);
+                        await SessionViewerViewModel.AttachStreamingSessionAsync(session, channel);
+                    });
+                    return OperationResult.Success();
+                },
+                customRejectAction: async reason =>
+                {
+                    var rejectRes = await _backendSessions.RejectSessionAsync(
+                        invite.SessionId, _backendDevices.CurrentDevice?.Id, reason);
+                    DispatchToUi(() => ActiveIncomingRequest = null);
+                    return rejectRes.IsSuccess ? OperationResult.Success() : OperationResult.Failure(rejectRes.Error!);
+                });
+        });
+    }
+
+    private void OnBackendSessionEndedReceived(object? sender, (Guid SessionId, string Reason) e)
+    {
+        DispatchToUi(() =>
+        {
+            if (ActiveIncomingRequest?.RequestId == e.SessionId)
+            {
+                ActiveIncomingRequest = null;
+                ShowToast($"Incoming request ended: {e.Reason}", false);
+            }
         });
     }
 
@@ -413,6 +532,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
         await SessionViewerViewModel.StopStreamingAsync().ConfigureAwait(false);
         await SessionViewerViewModel.StopCaptureAsync().ConfigureAwait(false);
         await _lanServer.StopAsync().ConfigureAwait(false);
+        await _backendSignaling.DisconnectAsync().ConfigureAwait(false);
         _tickerCts.Cancel();
         if (_tickerTask is not null)
         {

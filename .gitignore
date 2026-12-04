@@ -26,6 +26,11 @@ __pycache__/
 venv/
 .pytest_cache/
 .mypy_cache/
+.env
+.env.*
+!.env.example
+.coverage
+htmlcov/
 
 # IDE & OS
 .vs/

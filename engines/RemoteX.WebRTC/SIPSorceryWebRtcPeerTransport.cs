@@ -34,6 +34,8 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
     private long _bytesSentWindow;
     private long _bytesReceivedWindow;
     private long _lastStatsTimestampTicks = Stopwatch.GetTimestamp();
+    private long _connectStartedTicks = Stopwatch.GetTimestamp();
+    private double _connectionEstablishmentMs;
     private int _sentFramesWindow;
     private int _decodedFramesWindow;
     private long _packetsSentTotal;
@@ -45,6 +47,8 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
     private double _lastRttMs;
     private double _lastPacketLossPercent;
     private string _selectedCandidateType = "unknown";
+    private string _selectedCandidatePairDetail = "unknown";
+    private bool _isTurnRelayActive;
 
     public SIPSorceryWebRtcPeerTransport(ILogger<SIPSorceryWebRtcPeerTransport> logger)
     {
@@ -54,6 +58,8 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
     public string EngineName => "SIPSorcery WebRTC (DTLS-SRTP / ICE / RTP)";
     public bool IsConnected => ConnectionState == WebRtcConnectionState.Connected;
     public WebRtcConnectionState ConnectionState { get; private set; } = WebRtcConnectionState.New;
+    public WebRtcIceGatheringState IceGatheringState { get; private set; } = WebRtcIceGatheringState.New;
+    public WebRtcIceConnectionState IceConnectionState { get; private set; } = WebRtcIceConnectionState.New;
     public bool IsControlChannelOpen => _controlChannel is { IsOpened: true };
     public bool IsFileChannelOpen => _fileChannel is { IsOpened: true };
     public bool IsAudioNegotiated { get; private set; }
@@ -77,6 +83,7 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
 
         _role = role;
 
+        bool forceRelay = iceServers.Any(s => s.ForceRelayOnly);
         var rtcConfig = new RTCConfiguration
         {
             iceServers = iceServers
@@ -87,6 +94,7 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
                     credential = s.Credential
                 }))
                 .ToList(),
+            iceTransportPolicy = forceRelay ? RTCIceTransportPolicy.relay : RTCIceTransportPolicy.all,
             X_UseRtpFeedbackProfile = true,
             X_ICEIncludeAllInterfaceAddresses = true
         };
@@ -115,6 +123,8 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
         pc.addTrack(new MediaStreamTrack(opusFormat, trackStatus));
 
         pc.onicecandidate += OnIceCandidate;
+        pc.onicegatheringstatechange += OnIceGatheringStateChanged;
+        pc.oniceconnectionstatechange += OnIceConnectionStateChanged;
         pc.onconnectionstatechange += OnPeerConnectionStateChanged;
         pc.OnVideoFrameReceived += OnPeerVideoFrameReceived;
         pc.OnAudioFrameReceived += OnPeerAudioFrameReceived;
@@ -148,11 +158,18 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
             _pendingRemoteCandidates.Clear();
             _lastSentRtpTimestamp = -1;
             _lastStatsTimestampTicks = Stopwatch.GetTimestamp();
+            _connectStartedTicks = Stopwatch.GetTimestamp();
+            _connectionEstablishmentMs = 0;
+            _selectedCandidateType = "unknown";
+            _selectedCandidatePairDetail = "unknown";
+            _isTurnRelayActive = false;
+            IceGatheringState = WebRtcIceGatheringState.New;
+            IceConnectionState = WebRtcIceConnectionState.New;
         }
 
         UpdateConnectionState(WebRtcConnectionState.New);
-        _logger.LogInformation("Initialized {Engine} (Role={Role}, IceServers={Count})",
-            EngineName, role, rtcConfig.iceServers.Count);
+        _logger.LogInformation("Initialized {Engine} (Role={Role}, IceServers={Count}, ForceRelay={ForceRelay})",
+            EngineName, role, rtcConfig.iceServers.Count, forceRelay);
     }
 
     public async Task<string> CreateOfferSdpAsync(CancellationToken cancellationToken = default)
@@ -392,6 +409,9 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
         double rttMs;
         double lossPct;
         string candType;
+        string candPairDetail;
+        double setupMs;
+        bool isTurnRelay;
 
         lock (_sync)
         {
@@ -412,11 +432,19 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
             rttMs = _lastRttMs;
             lossPct = _lastPacketLossPercent;
             candType = _selectedCandidateType;
+            candPairDetail = _selectedCandidatePairDetail;
+            setupMs = _connectionEstablishmentMs;
+            isTurnRelay = _isTurnRelayActive;
         }
 
-        if (_peerConnection?.GetRtpChannel()?.NominatedEntry?.LocalCandidate is { } nominated)
+        if (_peerConnection?.GetRtpChannel()?.NominatedEntry is { LocalCandidate: { } localNom } entry)
         {
-            candType = nominated.type.ToString();
+            candType = localNom.type.ToString();
+            string remoteType = entry.RemoteCandidate?.type.ToString() ?? "?";
+            string localProto = localNom.protocol.ToString().ToUpperInvariant();
+            candPairDetail = $"{candType} ({localProto}) -> {remoteType}";
+            isTurnRelay = candType.Equals("relay", StringComparison.OrdinalIgnoreCase) ||
+                          remoteType.Equals("relay", StringComparison.OrdinalIgnoreCase);
         }
 
         int bitrateKbps = (int)Math.Round((bytesWindow * 8.0) / (elapsedSeconds * 1000.0));
@@ -434,7 +462,12 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
             PacketsSent: packetsSent,
             PacketsReceived: packetsReceived,
             FramesDropped: framesDropped,
-            JitterMs: jitterMs));
+            JitterMs: jitterMs,
+            IceGatheringState: IceGatheringState,
+            IceConnectionState: IceConnectionState,
+            SelectedCandidatePairDetail: candPairDetail,
+            ConnectionEstablishmentMs: setupMs,
+            IsTurnRelayActive: isTurnRelay));
     }
 
     private void FlushPendingRemoteCandidates(RTCPeerConnection pc)
@@ -464,6 +497,29 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
             new IceCandidateInfo(candidate.candidate, candidate.sdpMid ?? "0", candidate.sdpMLineIndex));
     }
 
+    private void OnIceGatheringStateChanged(RTCIceGatheringState state)
+    {
+        IceGatheringState = state switch
+        {
+            RTCIceGatheringState.gathering => WebRtcIceGatheringState.Gathering,
+            RTCIceGatheringState.complete => WebRtcIceGatheringState.Complete,
+            _ => WebRtcIceGatheringState.New
+        };
+    }
+
+    private void OnIceConnectionStateChanged(RTCIceConnectionState state)
+    {
+        IceConnectionState = state switch
+        {
+            RTCIceConnectionState.checking => WebRtcIceConnectionState.Checking,
+            RTCIceConnectionState.connected => WebRtcIceConnectionState.Connected,
+            RTCIceConnectionState.disconnected => WebRtcIceConnectionState.Disconnected,
+            RTCIceConnectionState.failed => WebRtcIceConnectionState.Failed,
+            RTCIceConnectionState.closed => WebRtcIceConnectionState.Closed,
+            _ => WebRtcIceConnectionState.New
+        };
+    }
+
     private void OnPeerConnectionStateChanged(RTCPeerConnectionState state)
     {
         WebRtcConnectionState mapped = state switch
@@ -481,11 +537,22 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
 
         if (mapped == WebRtcConnectionState.Connected)
         {
-            if (_peerConnection?.GetRtpChannel()?.NominatedEntry?.LocalCandidate is { } nominated)
+            double elapsedMs = Stopwatch.GetElapsedTime(_connectStartedTicks, Stopwatch.GetTimestamp()).TotalMilliseconds;
+            if (_peerConnection?.GetRtpChannel()?.NominatedEntry is { LocalCandidate: { } nominated } pair)
             {
+                string localType = nominated.type.ToString();
+                string remoteType = pair.RemoteCandidate?.type.ToString() ?? "?";
+                string localProto = nominated.protocol.ToString().ToUpperInvariant();
                 lock (_sync)
                 {
-                    _selectedCandidateType = nominated.type.ToString();
+                    _selectedCandidateType = localType;
+                    _selectedCandidatePairDetail = $"{localType} ({localProto}) -> {remoteType}";
+                    _isTurnRelayActive = localType.Equals("relay", StringComparison.OrdinalIgnoreCase) ||
+                                         remoteType.Equals("relay", StringComparison.OrdinalIgnoreCase);
+                    if (_connectionEstablishmentMs <= 0)
+                    {
+                        _connectionEstablishmentMs = elapsedMs;
+                    }
                 }
             }
 

@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:RemoteX.Desktop.ViewModels"
              xmlns:conv="using:RemoteX.Desktop.Converters"
+             xmlns:contracts="using:RemoteX.Contracts.Services"
              x:Class="RemoteX.Desktop.Views.ConnectView"
              x:DataType="vm:ConnectViewModel">
   <ScrollViewer HorizontalScrollBarVisibility="Disabled">
@@ -13,6 +14,41 @@
 
       <Border Classes="card">
         <StackPanel Spacing="16">
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="2">
+              <TextBlock Classes="label" Text="Signaling Connection Mode" />
+              <TextBlock Classes="muted" Text="Keep LAN Direct for local subnets or select Centralized Backend for account discovery." />
+            </StackPanel>
+            <ComboBox Grid.Column="1" Classes="field" MinWidth="200"
+                      IsEnabled="{Binding IsConnecting, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
+                      ItemsSource="{Binding ConnectionModeOptions}"
+                      SelectedItem="{Binding SelectedConnectionMode}" />
+          </Grid>
+
+          <!-- Centralized Backend Device Picker -->
+          <StackPanel Spacing="8" IsVisible="{Binding IsCentralizedBackendMode}">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Classes="label" Text="Registered Account Devices (Backend)" VerticalAlignment="Center" />
+              <Button Grid.Column="1" Classes="secondary"
+                      IsEnabled="{Binding IsConnecting, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
+                      Command="{Binding RefreshBackendDevicesCommand}"
+                      Content="Refresh Devices" />
+            </Grid>
+            <ComboBox Classes="field" HorizontalAlignment="Stretch"
+                      ItemsSource="{Binding BackendDevices}"
+                      SelectedItem="{Binding SelectedBackendDevice}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="contracts:BackendDeviceDto">
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock FontWeight="SemiBold" Text="{Binding DeviceName}" />
+                    <TextBlock Classes="muted" Text="{Binding DeviceCode}" />
+                    <TextBlock FontSize="11" Text="{Binding IsOnline, StringFormat={}Online: {0}}" />
+                  </StackPanel>
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+          </StackPanel>
+
           <StackPanel Spacing="6">
             <TextBlock Classes="label" Text="Remote Device ID" />
             <TextBox Classes="field"
@@ -21,7 +57,7 @@
                      Text="{Binding RemoteDeviceId}" />
           </StackPanel>
 
-          <StackPanel Spacing="6">
+          <StackPanel Spacing="6" IsVisible="{Binding IsLanMode}">
             <TextBlock Classes="label" Text="Temporary Access Code" />
             <TextBox Classes="field"
                      IsEnabled="{Binding IsConnecting, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
@@ -29,7 +65,7 @@
                      Text="{Binding AccessCode}" />
           </StackPanel>
 
-          <StackPanel Spacing="6">
+          <StackPanel Spacing="6" IsVisible="{Binding IsLanMode}">
             <TextBlock Classes="label" Text="Direct LAN Endpoint (IP:Port — optional for live WebRTC streaming)" />
             <TextBox Classes="field"
                      IsEnabled="{Binding IsConnecting, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
@@ -37,7 +73,7 @@
                      Text="{Binding LanHostEndpoint}" />
           </StackPanel>
 
-          <StackPanel Spacing="6">
+          <StackPanel Spacing="6" IsVisible="{Binding IsLanMode}">
             <TextBlock Classes="label" Text="Host TLS SHA-256 Fingerprint (optional certificate pinning)" />
             <TextBox Classes="field"
                      IsEnabled="{Binding IsConnecting, Converter={x:Static conv:InverseBooleanConverter.Instance}}"

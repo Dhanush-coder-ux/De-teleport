@@ -47,7 +47,7 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
 
     private ConnectionSession? _session;
     private IScreenCaptureSession? _captureSession;
-    private LanSignalingSession? _lanSignaling;
+    private ISignalingChannel? _lanSignaling;
     private StreamingSessionCoordinator? _streamingCoordinator;
 
     private sealed record PendingRenderFrame(byte[] Buffer, int Width, int Height, int Stride);
@@ -345,7 +345,10 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
         _ = RefreshMonitorsAsync();
     }
 
-    public async Task AttachLanStreamingSessionAsync(ConnectionSession session, LanSignalingSession signaling)
+    public Task AttachLanStreamingSessionAsync(ConnectionSession session, LanSignalingSession signaling)
+        => AttachStreamingSessionAsync(session, signaling);
+
+    public async Task AttachStreamingSessionAsync(ConnectionSession session, ISignalingChannel signaling)
     {
         await StopStreamingAsync();
         await StopCaptureAsync();
@@ -502,8 +505,12 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
             coordinator.InputErrorOccurred += OnCoordinatorInputError;
             _streamingCoordinator = coordinator;
 
-            IReadOnlyList<IceServerConfiguration> iceServers = BuildIceServerConfiguration();
             AppSettings settings = _settingsService.CurrentSettings.Sanitize();
+            IIceConfigurationService? iceService = _serviceProvider.GetService<IIceConfigurationService>();
+            IReadOnlyList<IceServerConfiguration> iceServers =
+                (iceService is not null && (_lanSignaling is not LanSignalingSession || settings.SignalingMode == SignalingConnectionMode.CentralizedBackend))
+                    ? await iceService.ResolveSessionIceServersAsync(_session.SessionId)
+                    : BuildIceServerConfiguration();
             string? stagingRoot = _serviceProvider.GetService<IOptions<StorageOptions>>()?.Value.DataDirectory;
 
             if (_session.Direction == ConnectionDirection.Incoming)
@@ -650,9 +657,11 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
             RttIndicator = $"{snap.RoundTripTimeMs:F0} ms";
 
             string mode = snap.IsGpuDirectPathActive ? "GPU-Direct" : (snap.IsHardwareAccelerated ? "Hardware" : "Software");
-            QualityIndicator = $"{mode} · {snap.IceCandidateType}";
+            string routeLabel = snap.IsTurnRelayActive ? $"TURN Relay ({snap.SelectedCandidatePairDetail})" : snap.SelectedCandidatePairDetail;
+            string setupSuffix = snap.ConnectionEstablishmentMs > 0 ? $" · Setup {snap.ConnectionEstablishmentMs:F0}ms" : string.Empty;
+            QualityIndicator = $"{mode} · {routeLabel}";
             CapturePerformanceDetail =
-                $"Codec: {snap.CodecAdapterName} · E2E: {snap.EndToEndLatencyMs:F1} ms · Jit: {snap.JitterMs:F1} ms · Seq #{snap.LastFrameSequenceId}";
+                $"Codec: {snap.CodecAdapterName} · ICE: {snap.IceConnectionState}/{snap.IceGatheringState}{setupSuffix} · E2E: {snap.EndToEndLatencyMs:F1} ms · Jit: {snap.JitterMs:F1} ms";
             StageDiagnosticsDetail = IsHostSession
                 ? $"Cap {snap.CaptureFps:F1} · Enc {snap.EncoderFps:F1} ({snap.EncodeMs:F1}ms) · RTP↑ {snap.RtpSendFps:F1} · Q {snap.QueueDepth} · Drop C:{snap.CaptureDropped}/E:{snap.EncoderDropped} · C→E {snap.CaptureToEncodeMs:F1}ms"
                 : $"RTP↓ {snap.RtpReceiveFps:F1} · Dec {snap.DecoderFps:F1} ({snap.DecodeMs:F1}ms) · Ren {snap.RenderFps:F1} ({snap.RenderMs:F1}ms) · Q {snap.QueueDepth} · Drop T:{snap.TransportDropped}/D:{snap.DecoderDropped}/R:{snap.RenderDropped}";

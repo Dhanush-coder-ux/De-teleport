@@ -23,7 +23,7 @@ namespace RemoteX.WebRTC.Signaling;
 /// explicit host approval, and constant-time per-session authorization tokens before SDP/ICE exchange.
 /// Never logs pairing codes or session auth tokens.
 /// </summary>
-public sealed class LanSignalingSession : IAsyncDisposable
+public sealed class LanSignalingSession : ISignalingChannel
 {
     private const int MaxFrameBytes = 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);

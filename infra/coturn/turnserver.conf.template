@@ -1,0 +1,24 @@
+# RemoteX Coturn Configuration Reference Template
+# Rendered at container startup by infra/coturn/entrypoint.sh from environment variables.
+# Do NOT embed real production secrets in this file.
+
+listening-ip=0.0.0.0
+listening-port=${TURN_LISTENING_PORT}
+min-port=${TURN_MIN_PORT}
+max-port=${TURN_MAX_PORT}
+
+use-auth-secret
+static-auth-secret=${TURN_SHARED_SECRET}
+realm=${TURN_REALM}
+
+fingerprint
+no-cli
+no-multicast-peers
+stale-nonce=600
+total-quota=100
+bps-capacity=0
+simple-log
+log-file=stdout
+
+# Always block cloud link-local metadata endpoints (SSRF protection)
+denied-peer-ip=169.254.0.0-169.254.255.255

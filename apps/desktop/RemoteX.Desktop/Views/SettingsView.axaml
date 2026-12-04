@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:RemoteX.Desktop.ViewModels"
+             xmlns:conv="using:RemoteX.Desktop.Converters"
              x:Class="RemoteX.Desktop.Views.SettingsView"
              x:DataType="vm:SettingsViewModel">
   <ScrollViewer HorizontalScrollBarVisibility="Disabled">
@@ -170,10 +171,63 @@
         </StackPanel>
       </Border>
 
-      <!-- Network & WebRTC (STUN / TURN / LAN) -->
+      <!-- Network & WebRTC (STUN / TURN / LAN / Centralized Backend) -->
       <Border Classes="card">
         <StackPanel Spacing="16">
-          <TextBlock Classes="section-title" Text="Network &amp; WebRTC (STUN / TURN)" />
+          <TextBlock Classes="section-title" Text="Network &amp; WebRTC (STUN / TURN / Signaling)" />
+
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="2">
+              <TextBlock FontWeight="Medium" Text="Default Connection Mode" />
+              <TextBlock Classes="muted" Text="LAN Direct keeps direct peer TLS; Centralized Backend uses FastAPI signaling." />
+            </StackPanel>
+            <ComboBox Grid.Column="1" Classes="field" MinWidth="200"
+                      ItemsSource="{Binding SignalingModeOptions}"
+                      SelectedItem="{Binding SelectedSignalingMode}" />
+          </Grid>
+
+          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="2">
+              <TextBlock FontWeight="Medium" Text="Centralized Signaling Backend URL (M6)" />
+              <TextBlock Classes="muted" Text="FastAPI signaling endpoint (HTTPS/WSS recommended outside local dev)." />
+            </StackPanel>
+            <TextBox Grid.Column="1" Classes="field" Width="280" Text="{Binding BackendBaseUrl}" />
+          </Grid>
+
+          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+
+          <StackPanel Spacing="10">
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Backend Account &amp; Device Signaling" />
+                <TextBlock Classes="muted" Text="{Binding BackendAccountStatus}" />
+                <TextBlock FontSize="11.5" Classes="muted" Text="{Binding BackendDeviceStatus, StringFormat={}Device: {0}}" />
+              </StackPanel>
+              <Border Grid.Column="1" Classes="badge" Background="{DynamicResource SurfaceSecondaryBrush}" VerticalAlignment="Center">
+                <TextBlock FontSize="12" Text="{Binding BackendSignalingStateText, StringFormat={}WS: {0}}" />
+              </Border>
+            </Grid>
+
+            <Grid ColumnDefinitions="*,12,*">
+              <TextBox Grid.Column="0" Classes="field" PlaceholderText="Account email" Text="{Binding BackendEmail}" />
+              <TextBox Grid.Column="2" Classes="field" PlaceholderText="Password (min 12 chars for register)" PasswordChar="•" Text="{Binding BackendPassword}" />
+            </Grid>
+
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button Classes="primary" IsEnabled="{Binding IsBackendBusy, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
+                      Command="{Binding SignInBackendCommand}" Content="Sign In" />
+              <Button Classes="secondary" IsEnabled="{Binding IsBackendBusy, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
+                      Command="{Binding RegisterBackendCommand}" Content="Register Account" />
+              <Button Classes="secondary" IsEnabled="{Binding IsBackendAuthenticated}"
+                      Command="{Binding ConnectBackendSignalingCommand}" Content="Register Device &amp; Connect WS" />
+              <Button Classes="subtle" IsVisible="{Binding IsBackendAuthenticated}"
+                      Command="{Binding SignOutBackendCommand}" Content="Sign Out" />
+            </StackPanel>
+          </StackPanel>
+
+          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
 
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Spacing="2">
@@ -181,6 +235,34 @@
               <TextBlock Classes="muted" Text="TCP port for direct peer-to-peer LAN session negotiation." />
             </StackPanel>
             <TextBox Grid.Column="1" Classes="field" Width="130" Text="{Binding LanSignalingPort}" />
+          </Grid>
+
+          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="2">
+              <TextBlock FontWeight="Medium" Text="ICE &amp; TURN Relay Strategy (M7)" />
+              <TextBlock Classes="muted" Text="Direct-first with automatic TURN fallback across symmetric/strict NATs." />
+            </StackPanel>
+            <ComboBox Grid.Column="1" Classes="field" MinWidth="220"
+                      ItemsSource="{Binding IceFallbackStrategyOptions}"
+                      SelectedItem="{Binding SelectedIceFallbackStrategy}" />
+          </Grid>
+
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="2">
+              <TextBlock FontWeight="Medium" Text="Enable Dynamic TURN Relay Fallback" />
+              <TextBlock Classes="muted" Text="Requests temporary HMAC-SHA1 TURN credentials from backend before WebRTC ICE." />
+            </StackPanel>
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding EnableTurnFallback}" OnContent="Enabled" OffContent="Off" />
+          </Grid>
+
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="2">
+              <TextBlock FontWeight="Medium" Text="Prefer TLS TURN (turns:)" />
+              <TextBlock Classes="muted" Text="Includes TLS-encrypted TURN relay URLs when provided by backend." />
+            </StackPanel>
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding PreferTurnTls}" OnContent="Enabled" OffContent="Off" />
           </Grid>
 
           <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />

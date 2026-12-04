@@ -1,7 +1,10 @@
+using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
+using RemoteX.Contracts.Engines;
 using RemoteX.Contracts.Services;
+using RemoteX.Core.Results;
 using RemoteX.Domain.Entities;
 using RemoteX.Domain.Enums;
 using RemoteX.Domain.ValueObjects;
@@ -15,13 +18,24 @@ public sealed partial class ConnectViewModel : ViewModelBase
     private readonly IConnectionRequestService _requestService;
     private readonly IConnectionStateService _stateService;
     private readonly ISettingsService _settingsService;
+    private readonly IBackendAuthenticationService _backendAuth;
+    private readonly IBackendDeviceService _backendDevices;
+    private readonly IBackendSessionService _backendSessions;
+    private readonly IBackendSignalingClient _backendSignaling;
     private readonly ILoggerFactory _loggerFactory;
     private readonly Action<NavigationSection, string?> _navigateAction;
     private readonly Action<string, bool> _toastAction;
-    private readonly Action<ConnectionSession, LanSignalingSession> _onLanViewerConnected;
+    private readonly Action<ConnectionSession, ISignalingChannel> _onViewerStreamingConnected;
 
     private Guid? _activeOutgoingRequestId;
+    private Guid? _activeBackendPendingSessionId;
     private CancellationTokenSource? _lanConnectCts;
+
+    [ObservableProperty]
+    private SignalingConnectionMode _selectedConnectionMode = SignalingConnectionMode.LanDirect;
+
+    [ObservableProperty]
+    private BackendDeviceDto? _selectedBackendDevice;
 
     [ObservableProperty]
     private string _remoteDeviceId = string.Empty;
@@ -47,24 +61,40 @@ public sealed partial class ConnectViewModel : ViewModelBase
     [ObservableProperty]
     private ConnectionState _currentState = ConnectionState.Online;
 
+    public ObservableCollection<BackendDeviceDto> BackendDevices { get; } = [];
+    public IReadOnlyList<SignalingConnectionMode> ConnectionModeOptions { get; } = Enum.GetValues<SignalingConnectionMode>();
+
+    public bool IsLanMode => SelectedConnectionMode == SignalingConnectionMode.LanDirect;
+    public bool IsCentralizedBackendMode => SelectedConnectionMode == SignalingConnectionMode.CentralizedBackend;
+
     public ConnectViewModel(
         IDeviceIdentityService identityService,
         IConnectionRequestService requestService,
         IConnectionStateService stateService,
         ISettingsService settingsService,
+        IBackendAuthenticationService backendAuth,
+        IBackendDeviceService backendDevices,
+        IBackendSessionService backendSessions,
+        IBackendSignalingClient backendSignaling,
         ILoggerFactory loggerFactory,
         Action<NavigationSection, string?> navigateAction,
         Action<string, bool> toastAction,
-        Action<ConnectionSession, LanSignalingSession> onLanViewerConnected)
+        Action<ConnectionSession, ISignalingChannel> onViewerStreamingConnected)
     {
         _identityService = identityService;
         _requestService = requestService;
         _stateService = stateService;
         _settingsService = settingsService;
+        _backendAuth = backendAuth;
+        _backendDevices = backendDevices;
+        _backendSessions = backendSessions;
+        _backendSignaling = backendSignaling;
         _loggerFactory = loggerFactory;
         _navigateAction = navigateAction;
         _toastAction = toastAction;
-        _onLanViewerConnected = onLanViewerConnected;
+        _onViewerStreamingConnected = onViewerStreamingConnected;
+
+        SelectedConnectionMode = _settingsService.CurrentSettings.SignalingMode;
 
         _stateService.StateChanged += (_, args) =>
         {
@@ -80,8 +110,32 @@ public sealed partial class ConnectViewModel : ViewModelBase
         };
     }
 
+    partial void OnSelectedConnectionModeChanged(SignalingConnectionMode value)
+    {
+        OnPropertyChanged(nameof(IsLanMode));
+        OnPropertyChanged(nameof(IsCentralizedBackendMode));
+        if (value == SignalingConnectionMode.CentralizedBackend && _backendAuth.IsAuthenticated)
+        {
+            _ = RefreshBackendDevicesAsync();
+        }
+    }
+
+    partial void OnSelectedBackendDeviceChanged(BackendDeviceDto? value)
+    {
+        if (value is not null && !string.IsNullOrWhiteSpace(value.DeviceCode))
+        {
+            RemoteDeviceId = value.DeviceCode;
+        }
+    }
+
+    public void SyncModeFromSettings()
+    {
+        SelectedConnectionMode = _settingsService.CurrentSettings.SignalingMode;
+    }
+
     public void Prefill(string? parameter)
     {
+        SyncModeFromSettings();
         ErrorMessage = null;
         if (string.IsNullOrWhiteSpace(parameter))
         {
@@ -109,7 +163,7 @@ public sealed partial class ConnectViewModel : ViewModelBase
 
         RemoteDeviceId = normalizedId.Value;
 
-        if (string.IsNullOrWhiteSpace(AccessCode))
+        if (IsLanMode && string.IsNullOrWhiteSpace(AccessCode))
         {
             ErrorMessage = "Enter the 8-character temporary access code from the remote device.";
             return;
@@ -119,6 +173,12 @@ public sealed partial class ConnectViewModel : ViewModelBase
 
         try
         {
+            if (IsCentralizedBackendMode)
+            {
+                await ConnectViaCentralizedBackendAsync(normalizedId);
+                return;
+            }
+
             if (!string.IsNullOrWhiteSpace(LanHostEndpoint))
             {
                 await ConnectViaLanTlsAsync(normalizedId);
@@ -232,7 +292,153 @@ public sealed partial class ConnectViewModel : ViewModelBase
 
         _stateService.TransitionTo(ConnectionState.Connected, $"Authenticated LAN session with {targetId}");
         _toastAction($"Approved by {peerInfo.DisplayName}. Starting WebRTC viewer...", false);
-        _onLanViewerConnected(session, signalingSession);
+        _onViewerStreamingConnected(session, signalingSession);
+    }
+
+    [RelayCommand]
+    private async Task RefreshBackendDevicesAsync()
+    {
+        if (!_backendAuth.IsAuthenticated)
+        {
+            _toastAction("Sign in to the backend server in Settings first.", true);
+            return;
+        }
+
+        var res = await _backendDevices.ListDevicesAsync();
+        if (res.IsFailure || res.Value is null)
+        {
+            _toastAction(res.Error?.DisplayMessage ?? "Could not load registered devices.", true);
+            return;
+        }
+
+        Guid? localBackendDeviceId = _backendDevices.CurrentDevice?.Id;
+        BackendDevices.Clear();
+        foreach (BackendDeviceDto d in res.Value.Where(d => d.Id != localBackendDeviceId && !d.IsRevoked))
+        {
+            BackendDevices.Add(d);
+        }
+    }
+
+    private async Task ConnectViaCentralizedBackendAsync(DeviceId targetId)
+    {
+        if (!_backendAuth.IsAuthenticated)
+        {
+            ErrorMessage = "Sign in to the RemoteX Backend in Settings before using Centralized Backend mode.";
+            return;
+        }
+
+        if (_backendDevices.CurrentDevice is null)
+        {
+            ErrorMessage = "Register this workstation with the backend in Settings (Register Device & Connect WS) first.";
+            return;
+        }
+
+        _lanConnectCts?.Dispose();
+        _lanConnectCts = new CancellationTokenSource();
+        CancellationToken ct = _lanConnectCts.Token;
+
+        if (_backendSignaling.ConnectionState != BackendConnectionState.Connected)
+        {
+            ProgressMessage = "Connecting to centralized WebSocket signaling...";
+            OperationResult wsRes = await _backendSignaling.ConnectAsync(ct);
+            if (wsRes.IsFailure)
+            {
+                ErrorMessage = wsRes.Error!.DisplayMessage;
+                ProgressMessage = string.Empty;
+                return;
+            }
+        }
+
+        ProgressMessage = $"Inviting {targetId.Value} via centralized signaling and awaiting host approval...";
+        _stateService.TransitionTo(ConnectionState.Connecting, $"Inviting {targetId.Value} via backend signaling");
+        _stateService.TransitionTo(ConnectionState.AwaitingApproval, "Awaiting explicit approval from remote host");
+
+        OperationResult<BackendSessionDto> sessionRes = await _backendSessions.CreateSessionAsync(
+            _backendDevices.CurrentDevice.Id,
+            hostDeviceId: SelectedBackendDevice?.DeviceCode == targetId.Value ? SelectedBackendDevice.Id : null,
+            hostDeviceCode: targetId.Value,
+            cancellationToken: ct);
+
+        if (sessionRes.IsFailure || sessionRes.Value is null)
+        {
+            _stateService.TransitionTo(ConnectionState.Online, sessionRes.Error?.Message ?? "Invite failed");
+            ErrorMessage = sessionRes.Error?.DisplayMessage ?? "Could not create remote session.";
+            ProgressMessage = string.Empty;
+            return;
+        }
+
+        BackendSessionDto created = sessionRes.Value;
+        _activeBackendPendingSessionId = created.Id;
+
+        var decisionTcs = new TaskCompletionSource<(bool Approved, string Info)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnAccepted(object? _, (Guid SessionId, string HostName) e)
+        {
+            if (e.SessionId == created.Id) decisionTcs.TrySetResult((true, e.HostName));
+        }
+        void OnRejected(object? _, (Guid SessionId, string Reason) e)
+        {
+            if (e.SessionId == created.Id) decisionTcs.TrySetResult((false, e.Reason));
+        }
+        void OnEnded(object? _, (Guid SessionId, string Reason) e)
+        {
+            if (e.SessionId == created.Id) decisionTcs.TrySetResult((false, e.Reason));
+        }
+
+        _backendSignaling.SessionAcceptedReceived += OnAccepted;
+        _backendSignaling.SessionRejectedReceived += OnRejected;
+        _backendSignaling.SessionEndedReceived += OnEnded;
+        try
+        {
+            using var reg = ct.Register(() => decisionTcs.TrySetCanceled(ct));
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(60));
+            using var reg2 = timeoutCts.Token.Register(() =>
+                decisionTcs.TrySetResult((false, "Session invitation timed out waiting for host response.")));
+
+            var (approved, info) = await decisionTcs.Task;
+            if (!approved)
+            {
+                _stateService.TransitionTo(ConnectionState.Online, info);
+                ErrorMessage = info;
+                ProgressMessage = string.Empty;
+                return;
+            }
+
+            var idRes = await _identityService.GetOrCreateIdentityAsync(ct);
+            DeviceId localId = idRes.Value?.DeviceId ?? DeviceId.Parse(_backendDevices.CurrentDevice.DeviceCode);
+            ISignalingChannel channel = _backendSignaling.CreateSessionChannel(created.Id);
+            var approval = new ConnectionApproval(created.Id, targetId, DateTimeOffset.UtcNow);
+            var peerInfo = new RemoteDeviceInfo(targetId, info, "Remote Host", "0.6.0");
+            var session = new ConnectionSession(
+                created.Id,
+                created.Id,
+                localId,
+                targetId,
+                ConnectionDirection.Outgoing,
+                approval,
+                DateTimeOffset.UtcNow,
+                DateTimeOffset.UtcNow.AddHours(4),
+                peerInfo,
+                isMockSession: false);
+
+            _stateService.TransitionTo(ConnectionState.Connected, $"Authenticated centralized session with {targetId}");
+            _toastAction($"Approved by {info}. Starting WebRTC viewer...", false);
+            _onViewerStreamingConnected(session, channel);
+        }
+        catch (OperationCanceledException)
+        {
+            _ = _backendSessions.EndSessionAsync(created.Id, _backendDevices.CurrentDevice.Id, "Cancelled by viewer.");
+            _stateService.TransitionTo(ConnectionState.Online, "Centralized connection cancelled.");
+            ErrorMessage = "Connection cancelled.";
+            ProgressMessage = string.Empty;
+        }
+        finally
+        {
+            _activeBackendPendingSessionId = null;
+            _backendSignaling.SessionAcceptedReceived -= OnAccepted;
+            _backendSignaling.SessionRejectedReceived -= OnRejected;
+            _backendSignaling.SessionEndedReceived -= OnEnded;
+        }
     }
 
     private static bool TryParseEndpoint(string raw, int defaultPort, out string host, out int port)
@@ -271,6 +477,13 @@ public sealed partial class ConnectViewModel : ViewModelBase
             {
                 _stateService.TransitionTo(ConnectionState.Online, "LAN connection cancelled.");
             }
+        }
+
+        if (_activeBackendPendingSessionId is Guid pendingBackendSessionId &&
+            _backendDevices.CurrentDevice is not null)
+        {
+            _ = _backendSessions.EndSessionAsync(pendingBackendSessionId, _backendDevices.CurrentDevice.Id, "Cancelled by user.");
+            _activeBackendPendingSessionId = null;
         }
 
         Guid? requestId = _activeOutgoingRequestId ?? _requestService.ActiveRequest?.RequestId;
