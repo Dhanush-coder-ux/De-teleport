@@ -20,7 +20,12 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
     private readonly ILogger<SIPSorceryWebRtcPeerTransport> _logger;
     private readonly Lock _sync = new();
     private readonly Lock _dcSendLock = new();
+    private readonly Lock _videoQueueLock = new();
     private readonly Queue<RTCIceCandidateInit> _pendingRemoteCandidates = new();
+    private readonly Queue<EncodedVideoPacket> _pendingVideoQueue = new();
+    private readonly SemaphoreSlim _videoQueueSignal = new(0);
+    private CancellationTokenSource? _sendLoopCts;
+    private Task? _videoSendTask;
 
     private RTCPeerConnection? _peerConnection;
     private RTCDataChannel? _controlChannel;
@@ -46,6 +51,15 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
     private double _jitterMs;
     private double _lastRttMs;
     private double _lastPacketLossPercent;
+    private long _lastKeyFrameSignalTicks;
+    private long _lastRtcpPliSentTicks;
+    private long _lastRtcpNackSentTicks;
+    private int _nackBurstCounter;
+    private ushort _lastRecvVideoSeq;
+    private bool _hasRecvVideoSeq;
+    private long _recvSeqLostWindow;
+    private long _recvSeqExpectedWindow;
+    private long _lastBurstPacedUntilTicks;
     private string _selectedCandidateType = "unknown";
     private string _selectedCandidatePairDetail = "unknown";
     private bool _isTurnRelayActive;
@@ -130,6 +144,7 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
         pc.OnAudioFrameReceived += OnPeerAudioFrameReceived;
         pc.OnAudioFormatsNegotiated += formats =>
             IsAudioNegotiated = formats.Any(f => f.Codec == AudioCodecsEnum.OPUS);
+        pc.OnRtpPacketReceived += OnPeerRtpPacketReceived;
         pc.OnReceiveReport += OnPeerReceiveReport;
         pc.ondatachannel += AttachDataChannelHandlers;
 
@@ -160,11 +175,29 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
             _lastStatsTimestampTicks = Stopwatch.GetTimestamp();
             _connectStartedTicks = Stopwatch.GetTimestamp();
             _connectionEstablishmentMs = 0;
+            _lastRecvArrivalTicks = 0;
+            _lastRecvRtpTimestamp = 0;
+            _lastRttMs = 0;
+            _lastPacketLossPercent = 0;
+            _hasRecvVideoSeq = false;
+            _recvSeqLostWindow = 0;
+            _recvSeqExpectedWindow = 0;
+            _nackBurstCounter = 0;
+            _lastKeyFrameSignalTicks = 0;
+            _lastRtcpPliSentTicks = 0;
+            _lastRtcpNackSentTicks = 0;
+            _lastBurstPacedUntilTicks = 0;
             _selectedCandidateType = "unknown";
             _selectedCandidatePairDetail = "unknown";
             _isTurnRelayActive = false;
             IceGatheringState = WebRtcIceGatheringState.New;
             IceConnectionState = WebRtcIceConnectionState.New;
+        }
+
+        if (role == WebRtcPeerRole.HostSender)
+        {
+            _sendLoopCts = new CancellationTokenSource();
+            _videoSendTask = Task.Run(() => RunVideoSendLoopAsync(_sendLoopCts.Token));
         }
 
         UpdateConnectionState(WebRtcConnectionState.New);
@@ -280,28 +313,150 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
             return ValueTask.CompletedTask;
         }
 
-        uint rtpDelta;
-        lock (_sync)
+        // Copy payload cleanly before queuing so caller's pooled/native buffer isn't mutated while async paced send executes.
+        var queued = new EncodedVideoPacket(
+            packet.Payload.ToArray(),
+            packet.TimestampRtp,
+            packet.IsKeyFrame,
+            packet.Codec,
+            packet.CaptureTimestampTicks);
+
+        bool signaled = false;
+        lock (_videoQueueLock)
         {
-            if (_lastSentRtpTimestamp < 0)
+            if (_disposed)
             {
-                rtpDelta = 1500;
+                return ValueTask.CompletedTask;
+            }
+
+            if (_pendingVideoQueue.Count >= 2)
+            {
+                // Preserve keyframes where possible; discard oldest P-frame when sender pipeline falls behind
+                EncodedVideoPacket head = _pendingVideoQueue.Peek();
+                if (!head.IsKeyFrame || queued.IsKeyFrame)
+                {
+                    _pendingVideoQueue.Dequeue();
+                    lock (_sync)
+                    {
+                        _framesDroppedTotal++;
+                    }
+                    _pendingVideoQueue.Enqueue(queued);
+                    signaled = true;
+                }
+                else
+                {
+                    // Drop new non-keyframe if queue already holds an unsent keyframe waiting for socket pacing
+                    lock (_sync)
+                    {
+                        _framesDroppedTotal++;
+                    }
+                }
             }
             else
             {
-                long delta = packet.TimestampRtp - _lastSentRtpTimestamp;
-                rtpDelta = (uint)Math.Clamp(delta, 1, 90000);
+                _pendingVideoQueue.Enqueue(queued);
+                signaled = true;
             }
-
-            _lastSentRtpTimestamp = packet.TimestampRtp;
-            _bytesSentWindow += packet.Payload.Length;
-            _sentFramesWindow++;
-            _packetsSentTotal += Math.Max(1, (packet.Payload.Length + 1199) / 1200);
         }
 
-        byte[] payload = packet.Payload.ToArray();
-        pc.SendVideo(rtpDelta, payload);
+        if (signaled)
+        {
+            _videoQueueSignal.Release();
+        }
+
         return ValueTask.CompletedTask;
+    }
+
+    private async Task RunVideoSendLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested && !_disposed)
+            {
+                await _videoQueueSignal.WaitAsync(ct).ConfigureAwait(false);
+
+                EncodedVideoPacket? packet = null;
+                lock (_videoQueueLock)
+                {
+                    if (_pendingVideoQueue.Count > 0)
+                    {
+                        packet = _pendingVideoQueue.Dequeue();
+                    }
+                }
+
+                if (packet is null)
+                {
+                    continue;
+                }
+
+                RTCPeerConnection? pc = _peerConnection;
+                if (_disposed || pc is null || pc.IsClosed || pc.connectionState != RTCPeerConnectionState.connected)
+                {
+                    continue;
+                }
+
+                // Honor lightweight inter-frame burst pacing after large IDR / high-payload frames on WAN/TURN
+                long nowTicks = Stopwatch.GetTimestamp();
+                long pacedUntil = Volatile.Read(ref _lastBurstPacedUntilTicks);
+                if (pacedUntil > nowTicks)
+                {
+                    double delayMs = Stopwatch.GetElapsedTime(nowTicks, pacedUntil).TotalMilliseconds;
+                    if (delayMs >= 1.0 && delayMs <= 8.0)
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(delayMs), ct).ConfigureAwait(false);
+                    }
+                }
+
+                uint rtpDelta;
+                bool isRelay;
+                lock (_sync)
+                {
+                    if (_lastSentRtpTimestamp < 0)
+                    {
+                        rtpDelta = 1500;
+                    }
+                    else
+                    {
+                        long delta = packet.TimestampRtp - _lastSentRtpTimestamp;
+                        rtpDelta = (uint)Math.Clamp(delta, 1, 90000);
+                    }
+
+                    _lastSentRtpTimestamp = packet.TimestampRtp;
+                    _bytesSentWindow += packet.Payload.Length;
+                    _sentFramesWindow++;
+                    _packetsSentTotal += Math.Max(1, (packet.Payload.Length + 1199) / 1200);
+                    isRelay = _isTurnRelayActive;
+                }
+
+                byte[] payload = System.Runtime.InteropServices.MemoryMarshal.TryGetArray(packet.Payload, out ArraySegment<byte> seg) &&
+                                 seg.Array is not null &&
+                                 seg.Offset == 0 &&
+                                 seg.Count == seg.Array.Length
+                    ? seg.Array
+                    : packet.Payload.ToArray();
+                pc.SendVideo(rtpDelta, payload);
+
+                // Spread post-IDR burst recovery slightly on large frames or TURN relays so socket UDP buffers don't drop tail packets
+                if (payload.Length > (isRelay ? 22_000 : 38_000))
+                {
+                    double pacingMs = Math.Clamp(payload.Length / (isRelay ? 12_000.0 : 22_000.0), 1.0, 5.0);
+                    Volatile.Write(
+                        ref _lastBurstPacedUntilTicks,
+                        Stopwatch.GetTimestamp() + (long)(pacingMs * Stopwatch.Frequency / 1000.0));
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected on shutdown
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed)
+            {
+                _logger.LogDebug(ex, "WebRTC paced video send loop terminated.");
+            }
+        }
     }
 
     public ValueTask SendAudioPacketAsync(EncodedAudioPacket packet, CancellationToken cancellationToken = default)
@@ -392,7 +547,7 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (_role == WebRtcPeerRole.HostSender && _controlChannel is { IsOpened: true })
+        if (_controlChannel is { IsOpened: true })
         {
             SendLatencyProbePing();
         }
@@ -445,6 +600,27 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
             candPairDetail = $"{candType} ({localProto}) -> {remoteType}";
             isTurnRelay = candType.Equals("relay", StringComparison.OrdinalIgnoreCase) ||
                           remoteType.Equals("relay", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (_role == WebRtcPeerRole.ViewerReceiver)
+        {
+            long lost;
+            long expected;
+            lock (_sync)
+            {
+                lost = _recvSeqLostWindow;
+                expected = _recvSeqExpectedWindow;
+                _recvSeqLostWindow = 0;
+                _recvSeqExpectedWindow = 0;
+                if (expected >= 10)
+                {
+                    double seqLoss = Math.Clamp((lost * 100.0) / expected, 0.0, 100.0);
+                    _lastPacketLossPercent = _lastPacketLossPercent <= 0
+                        ? seqLoss
+                        : (_lastPacketLossPercent * 0.5) + (seqLoss * 0.5);
+                }
+                lossPct = _lastPacketLossPercent;
+            }
         }
 
         int bitrateKbps = (int)Math.Round((bytesWindow * 8.0) / (elapsedSeconds * 1000.0));
@@ -634,6 +810,113 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
             Stopwatch.GetTimestamp()));
     }
 
+    private void OnPeerRtpPacketReceived(IPEndPoint remoteEndPoint, SDPMediaTypesEnum mediaType, RTPPacket rtpPacket)
+    {
+        if (_disposed || mediaType != SDPMediaTypesEnum.video || _role != WebRtcPeerRole.ViewerReceiver || rtpPacket?.Header is null)
+        {
+            return;
+        }
+
+        ushort seq = rtpPacket.Header.SequenceNumber;
+        ushort missingSeq = 0;
+        ushort missingBlp = 0;
+        bool shouldSendNack = false;
+
+        lock (_sync)
+        {
+            if (!_hasRecvVideoSeq)
+            {
+                _hasRecvVideoSeq = true;
+                _lastRecvVideoSeq = seq;
+                _recvSeqExpectedWindow = 1;
+                return;
+            }
+
+            ushort delta = unchecked((ushort)(seq - _lastRecvVideoSeq));
+            if (delta == 0 || delta > 30000)
+            {
+                // Duplicate or stale reordered packet
+                return;
+            }
+
+            _recvSeqExpectedWindow += delta;
+            if (delta > 1 && delta < 512)
+            {
+                int gap = delta - 1;
+                _recvSeqLostWindow += gap;
+                _framesDroppedTotal += gap;
+
+                missingSeq = unchecked((ushort)(_lastRecvVideoSeq + 1));
+                int extraCount = Math.Min(16, gap - 1);
+                for (int i = 0; i < extraCount; i++)
+                {
+                    missingBlp |= (ushort)(1 << i);
+                }
+
+                long nowTicks = Stopwatch.GetTimestamp();
+                if (_lastRtcpNackSentTicks == 0 ||
+                    Stopwatch.GetElapsedTime(_lastRtcpNackSentTicks, nowTicks).TotalMilliseconds >= 80)
+                {
+                    _lastRtcpNackSentTicks = nowTicks;
+                    shouldSendNack = true;
+                }
+            }
+
+            _lastRecvVideoSeq = seq;
+        }
+
+        if (shouldSendNack && _peerConnection is { IsClosed: false } pc)
+        {
+            try
+            {
+                uint localSsrc = pc.VideoLocalTrack?.Ssrc ?? 0;
+                uint remoteSsrc = rtpPacket.Header.SyncSource;
+                if (remoteSsrc != 0)
+                {
+                    pc.SendRtcpFeedback(
+                        SDPMediaTypesEnum.video,
+                        new RTCPFeedback(localSsrc, remoteSsrc, RTCPFeedbackTypesEnum.NACK, missingSeq, missingBlp));
+                }
+            }
+            catch
+            {
+                // Best-effort RTCP NACK
+            }
+        }
+    }
+
+    public void RequestKeyFrameOverRtcp()
+    {
+        if (_disposed || _peerConnection is not { IsClosed: false } pc || pc.connectionState != RTCPeerConnectionState.connected)
+        {
+            return;
+        }
+
+        long nowTicks = Stopwatch.GetTimestamp();
+        long prev = Interlocked.Read(ref _lastRtcpPliSentTicks);
+        if (prev != 0 && Stopwatch.GetElapsedTime(prev, nowTicks).TotalMilliseconds < 250)
+        {
+            return;
+        }
+        if (Interlocked.CompareExchange(ref _lastRtcpPliSentTicks, nowTicks, prev) != prev)
+        {
+            return;
+        }
+
+        try
+        {
+            uint localSsrc = pc.VideoLocalTrack?.Ssrc ?? 0;
+            uint remoteSsrc = pc.VideoRemoteTrack?.Ssrc ?? 0;
+            pc.SendRtcpFeedback(
+                SDPMediaTypesEnum.video,
+                new RTCPFeedback(localSsrc, remoteSsrc, PSFBFeedbackTypesEnum.PLI));
+        }
+        catch
+        {
+            // Best-effort RTCP PLI
+        }
+    }
+
     private void OnPeerReceiveReport(IPEndPoint remoteEndPoint, SDPMediaTypesEnum mediaType, RTCPCompoundPacket report)
     {
         if (mediaType != SDPMediaTypesEnum.video || report is null)
@@ -660,9 +943,42 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
             }
         }
 
-        if (report.Feedback is not null)
+        if (report.Feedback is { Header: not null } fb)
         {
-            KeyFrameRequested?.Invoke(this, EventArgs.Empty);
+            long nowTicks = Stopwatch.GetTimestamp();
+            bool shouldTriggerKeyFrame = false;
+
+            if (fb.Header.PacketType == RTCPReportTypesEnum.PSFB &&
+                (fb.Header.PayloadFeedbackMessageType == PSFBFeedbackTypesEnum.PLI ||
+                 fb.Header.PayloadFeedbackMessageType == PSFBFeedbackTypesEnum.FIR))
+            {
+                // Payload-specific feedback (PLI/FIR): honor with 400ms cooldown
+                long prev = Interlocked.Read(ref _lastKeyFrameSignalTicks);
+                if (prev == 0 || Stopwatch.GetElapsedTime(prev, nowTicks).TotalMilliseconds >= 400)
+                {
+                    Interlocked.Exchange(ref _lastKeyFrameSignalTicks, nowTicks);
+                    _nackBurstCounter = 0;
+                    shouldTriggerKeyFrame = true;
+                }
+            }
+            else if (fb.Header.PacketType == RTCPReportTypesEnum.RTPFB)
+            {
+                // Transport NACK/TWCC: never trigger an IDR storm on a single dropped packet;
+                // only request recovery IDR if sustained NACK bursts accumulate over >= 900ms.
+                int burst = Interlocked.Increment(ref _nackBurstCounter);
+                long prev = Interlocked.Read(ref _lastKeyFrameSignalTicks);
+                if (burst >= 4 && (prev == 0 || Stopwatch.GetElapsedTime(prev, nowTicks).TotalMilliseconds >= 900))
+                {
+                    Interlocked.Exchange(ref _lastKeyFrameSignalTicks, nowTicks);
+                    Interlocked.Exchange(ref _nackBurstCounter, 0);
+                    shouldTriggerKeyFrame = true;
+                }
+            }
+
+            if (shouldTriggerKeyFrame)
+            {
+                KeyFrameRequested?.Invoke(this, EventArgs.Empty);
+            }
         }
     }
 
@@ -823,6 +1139,13 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
         }
 
         _disposed = true;
+        try { _sendLoopCts?.Cancel(); } catch { /* ignore */ }
+        lock (_videoQueueLock)
+        {
+            _pendingVideoQueue.Clear();
+        }
+        try { _videoQueueSignal.Release(); } catch { /* ignore */ }
+
         RTCPeerConnection? pc;
         RTCDataChannel? controlDc;
         RTCDataChannel? mouseDc;
@@ -846,6 +1169,8 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
         try { controlDc?.close(); } catch { /* ignore */ }
         try { pc?.Close("Session disposed."); } catch { /* ignore */ }
         try { pc?.Dispose(); } catch { /* ignore */ }
+        try { _sendLoopCts?.Dispose(); } catch { /* ignore */ }
+        try { _videoQueueSignal.Dispose(); } catch { /* ignore */ }
 
         UpdateConnectionState(WebRtcConnectionState.Closed);
         return ValueTask.CompletedTask;

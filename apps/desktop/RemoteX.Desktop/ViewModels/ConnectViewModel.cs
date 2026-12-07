@@ -323,7 +323,7 @@ public sealed partial class ConnectViewModel : ViewModelBase
     {
         if (!_backendAuth.IsAuthenticated)
         {
-            ErrorMessage = "Sign in to the RemoteX Backend in Settings before using Centralized Backend mode.";
+            ErrorMessage = "Sign in to the De-Tele Backend in Settings before using Centralized Backend mode.";
             return;
         }
 

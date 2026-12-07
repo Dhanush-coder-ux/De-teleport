@@ -81,7 +81,7 @@ public sealed class BackendAuthenticationService : IBackendAuthenticationService
             return OperationResult<string>.Failure(
                 ErrorCode.TransportFailure,
                 "Not signed in to backend.",
-                "Sign in to the RemoteX backend in Settings before using Centralized Signaling.");
+                "Sign in to the De-Tele backend in Settings before using Centralized Signaling.");
         }
 
         if (_timeProvider.GetUtcNow().AddSeconds(30) >= _accessTokenExpiresAtUtc)
@@ -204,7 +204,7 @@ public sealed class BackendAuthenticationService : IBackendAuthenticationService
         string raw = _settingsService.CurrentSettings.Sanitize().BackendBaseUrl;
         return Uri.TryCreate(raw, UriKind.Absolute, out Uri? uri)
             ? uri
-            : new Uri("http://127.0.0.1:8000");
+            : new Uri("http://157.180.41.252:8090");
     }
 
     private void ClearTokens()

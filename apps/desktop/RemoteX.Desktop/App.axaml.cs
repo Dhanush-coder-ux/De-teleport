@@ -102,12 +102,12 @@ public sealed partial class App : global::Avalonia.Application
         try
         {
             await mainViewModel.InitializeAsync();
-            _logger?.LogInformation("RemoteX Desktop initialized successfully.");
+            _logger?.LogInformation("De-Tele Desktop initialized successfully.");
         }
         catch (Exception ex)
         {
             _logger?.LogError(ex, "Unhandled exception during startup initialization.");
-            mainViewModel.ShowToast("RemoteX encountered a startup issue. Check diagnostic logs.", true);
+            mainViewModel.ShowToast("De-Tele encountered a startup issue. Check diagnostic logs.", true);
         }
     }
 
@@ -145,7 +145,7 @@ public sealed partial class App : global::Avalonia.Application
             return;
         }
 
-        _logger?.LogInformation("RemoteX Desktop shutting down gracefully.");
+        _logger?.LogInformation("De-Tele Desktop shutting down gracefully.");
 
         try
         {

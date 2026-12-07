@@ -1,57 +1,60 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:RemoteX.Desktop.ViewModels"
+             xmlns:controls="using:RemoteX.Desktop.Controls"
              x:Class="RemoteX.Desktop.Views.AboutView"
              x:DataType="vm:AboutViewModel">
   <ScrollViewer HorizontalScrollBarVisibility="Disabled">
-    <StackPanel Margin="28,24,28,28" Spacing="20" MaxWidth="820">
-      <StackPanel Spacing="4">
-        <TextBlock Classes="page-title" Text="About RemoteX" />
-        <TextBlock Classes="muted" Text="Open-source, security-first, cross-platform remote desktop architecture." />
-      </StackPanel>
+    <StackPanel Margin="26,28,28,32" Spacing="24" MaxWidth="760">
 
-      <Border Classes="card">
-        <StackPanel Spacing="12">
-          <StackPanel Orientation="Horizontal" Spacing="12">
-            <Border Width="42" Height="42" CornerRadius="10" Background="{DynamicResource AccentSoftBrush}">
-              <PathIcon Data="{StaticResource IconShield}" Width="22" Height="22" Foreground="{DynamicResource AccentPrimaryBrush}" />
-            </Border>
-            <StackPanel VerticalAlignment="Center" Spacing="2">
-              <TextBlock Classes="section-title" Text="{Binding ApplicationName}" />
-              <TextBlock Classes="muted" Text="{Binding Version}" />
-            </StackPanel>
+      <!-- Apple "About This Mac" Style Centered Hero Glass Panel -->
+      <controls:FloatingPanel CornerRadius="24" SurfacePadding="32">
+        <StackPanel Spacing="18" HorizontalAlignment="Center" Width="560">
+          <Border Width="76" Height="76" CornerRadius="20" Background="#FFFFFF"
+                  BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" Padding="8"
+                  BoxShadow="{DynamicResource GlassCardShadow}" HorizontalAlignment="Center">
+            <Image Source="avares://RemoteX.Desktop/Assets/detele-icon.png" Stretch="Uniform" />
+          </Border>
+
+          <StackPanel Spacing="4" HorizontalAlignment="Center">
+            <TextBlock FontSize="26" FontWeight="SemiBold" HorizontalAlignment="Center" Text="{Binding ApplicationName}" />
+            <TextBlock Classes="muted" HorizontalAlignment="Center" Text="{Binding Version}" />
           </StackPanel>
 
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" Margin="0,4" />
-
-          <Grid ColumnDefinitions="160,*">
-            <TextBlock Classes="label" Text="Build Configuration" />
-            <TextBlock Grid.Column="1" Text="{Binding BuildConfiguration}" />
-          </Grid>
-          <Grid ColumnDefinitions="160,*">
-            <TextBlock Classes="label" Text="Runtime" />
-            <TextBlock Grid.Column="1" Text="{Binding RuntimeInfo}" />
-          </Grid>
-          <Grid ColumnDefinitions="160,*">
-            <TextBlock Classes="label" Text="Architecture" />
-            <TextBlock Grid.Column="1" Text="{Binding ArchitectureInfo}" />
-          </Grid>
+          <Border Classes="glass-well" CornerRadius="14" Padding="18,14">
+            <StackPanel Spacing="10">
+              <Grid ColumnDefinitions="150,*">
+                <TextBlock Classes="label" Text="Build Configuration" />
+                <TextBlock Grid.Column="1" FontWeight="Medium" Text="{Binding BuildConfiguration}" />
+              </Grid>
+              <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+              <Grid ColumnDefinitions="150,*">
+                <TextBlock Classes="label" Text="Runtime Platform" />
+                <TextBlock Grid.Column="1" TextWrapping="Wrap" Text="{Binding RuntimeInfo}" />
+              </Grid>
+              <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+              <Grid ColumnDefinitions="150,*">
+                <TextBlock Classes="label" Text="Media &amp; Transport" />
+                <TextBlock Grid.Column="1" TextWrapping="Wrap" Text="{Binding ArchitectureInfo}" />
+              </Grid>
+            </StackPanel>
+          </Border>
         </StackPanel>
-      </Border>
+      </controls:FloatingPanel>
 
-      <Border Classes="card">
-        <StackPanel Spacing="12">
-          <TextBlock Classes="section-title" Text="Open-Source Licenses" />
+      <StackPanel Spacing="8">
+        <TextBlock Classes="group-header" Text="TECHNOLOGY &amp; OPEN-SOURCE LICENSES" Margin="8,0,0,0" />
+        <controls:GlassSurface CornerRadius="18" SurfacePadding="14">
           <ItemsControl ItemsSource="{Binding OpenSourceLicenses}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:LicenseEntry">
-                <Border Classes="card-subtle" Margin="0,0,0,8">
+                <Border Classes="glass-well" Margin="0,0,0,8" Padding="14,11">
                   <Grid ColumnDefinitions="*,Auto">
                     <StackPanel Spacing="2">
                       <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
-                      <TextBlock Classes="muted" Text="{Binding Description}" />
+                      <TextBlock Classes="muted" TextWrapping="Wrap" Text="{Binding Description}" />
                     </StackPanel>
-                    <Border Grid.Column="1" Classes="badge" Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Center">
+                    <Border Grid.Column="1" Classes="badge" Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Center" Margin="12,0,0,0">
                       <TextBlock FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentPrimaryBrush}" Text="{Binding License}" />
                     </Border>
                   </Grid>
@@ -59,8 +62,8 @@
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
-        </StackPanel>
-      </Border>
+        </controls:GlassSurface>
+      </StackPanel>
     </StackPanel>
   </ScrollViewer>
 </UserControl>

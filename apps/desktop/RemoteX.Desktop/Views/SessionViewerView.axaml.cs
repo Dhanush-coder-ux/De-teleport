@@ -1,7 +1,9 @@
+using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
-using Avalonia.VisualTree;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
 using RemoteX.Contracts.Engines;
 using RemoteX.Desktop.Input;
 using RemoteX.Desktop.ViewModels;
@@ -12,12 +14,60 @@ namespace RemoteX.Desktop.Views;
 public partial class SessionViewerView : UserControl
 {
     private TopLevel? _hookedTopLevel;
+    private DispatcherTimer? _toolbarAutoHideTimer;
+    private SessionViewerViewModel? _hookedVm;
+    private bool _isPointerInsideToolbar;
 
     public SessionViewerView()
     {
         InitializeComponent();
         AttachedToVisualTree += OnAttachedToVisualTree;
         DetachedFromVisualTree += OnDetachedFromVisualTree;
+        DataContextChanged += OnDataContextChanged;
+        AddHandler(KeyDownEvent, OnRootTunnelKeyDown, RoutingStrategies.Tunnel);
+    }
+
+    private void OnDataContextChanged(object? sender, EventArgs e)
+    {
+        if (_hookedVm is not null)
+        {
+            _hookedVm.PropertyChanged -= OnViewModelPropertyChanged;
+        }
+
+        _hookedVm = DataContext as SessionViewerViewModel;
+        if (_hookedVm is not null)
+        {
+            _hookedVm.PropertyChanged += OnViewModelPropertyChanged;
+            ApplyRemoteCursorPreference(_hookedVm);
+            RestartAutoHideTimerIfNeeded();
+        }
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (sender is not SessionViewerViewModel vm)
+        {
+            return;
+        }
+
+        if (e.PropertyName == nameof(SessionViewerViewModel.ShowRemoteCursor))
+        {
+            ApplyRemoteCursorPreference(vm);
+        }
+        else if (e.PropertyName is nameof(SessionViewerViewModel.HasCapturedFrame)
+                 or nameof(SessionViewerViewModel.AutoHideToolbar)
+                 or nameof(SessionViewerViewModel.HasAnyPopoverOpen)
+                 or nameof(SessionViewerViewModel.IsToolbarVisible))
+        {
+            RestartAutoHideTimerIfNeeded();
+        }
+    }
+
+    private void ApplyRemoteCursorPreference(SessionViewerViewModel vm)
+    {
+        RemoteInputSurface.Cursor = vm.ShowRemoteCursor
+            ? Cursor.Default
+            : new Cursor(StandardCursorType.None);
     }
 
     private void OnAttachedToVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
@@ -27,6 +77,10 @@ public partial class SessionViewerView : UserControl
         {
             window.Deactivated += OnHostWindowDeactivated;
         }
+
+        _toolbarAutoHideTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.2) };
+        _toolbarAutoHideTimer.Tick += OnAutoHideTimerTick;
+        RestartAutoHideTimerIfNeeded();
     }
 
     private void OnDetachedFromVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
@@ -37,9 +91,16 @@ public partial class SessionViewerView : UserControl
         }
         _hookedTopLevel = null;
 
+        if (_toolbarAutoHideTimer is not null)
+        {
+            _toolbarAutoHideTimer.Stop();
+            _toolbarAutoHideTimer.Tick -= OnAutoHideTimerTick;
+        }
+
         if (DataContext is SessionViewerViewModel vm)
         {
             vm.ReleaseViewerHeldInputs();
+            vm.ClosePopoversCommand.Execute(null);
         }
     }
 
@@ -48,6 +109,92 @@ public partial class SessionViewerView : UserControl
         if (DataContext is SessionViewerViewModel vm)
         {
             vm.ReleaseViewerHeldInputs();
+            vm.ClosePopoversCommand.Execute(null);
+        }
+    }
+
+    private void OnRootTunnelKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && DataContext is SessionViewerViewModel vm && vm.HasAnyPopoverOpen)
+        {
+            vm.ClosePopoversCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    private void OnPopoverBackdropPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (DataContext is SessionViewerViewModel vm && vm.HasAnyPopoverOpen)
+        {
+            vm.ClosePopoversCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    private void OnTopHotspotPointerEntered(object? sender, PointerEventArgs e)
+    {
+        RevealToolbar();
+    }
+
+    private void OnTopHotspotPointerMoved(object? sender, PointerEventArgs e)
+    {
+        RevealToolbar();
+    }
+
+    private void OnToolbarPointerEntered(object? sender, PointerEventArgs e)
+    {
+        _isPointerInsideToolbar = true;
+        _toolbarAutoHideTimer?.Stop();
+        if (DataContext is SessionViewerViewModel vm)
+        {
+            vm.IsToolbarVisible = true;
+        }
+    }
+
+    private void OnToolbarPointerExited(object? sender, PointerEventArgs e)
+    {
+        _isPointerInsideToolbar = false;
+        RestartAutoHideTimerIfNeeded();
+    }
+
+    private void RevealToolbar()
+    {
+        if (DataContext is SessionViewerViewModel vm)
+        {
+            vm.IsToolbarVisible = true;
+        }
+
+        RestartAutoHideTimerIfNeeded();
+    }
+
+    private void RestartAutoHideTimerIfNeeded()
+    {
+        if (_toolbarAutoHideTimer is null || DataContext is not SessionViewerViewModel vm)
+        {
+            return;
+        }
+
+        _toolbarAutoHideTimer.Stop();
+        if (vm.AutoHideToolbar &&
+            vm.HasCapturedFrame &&
+            !vm.HasAnyPopoverOpen &&
+            !_isPointerInsideToolbar &&
+            vm.IsToolbarVisible)
+        {
+            _toolbarAutoHideTimer.Start();
+        }
+    }
+
+    private void OnAutoHideTimerTick(object? sender, EventArgs e)
+    {
+        _toolbarAutoHideTimer?.Stop();
+        if (DataContext is SessionViewerViewModel vm &&
+            vm.AutoHideToolbar &&
+            vm.HasCapturedFrame &&
+            !vm.HasAnyPopoverOpen &&
+            !_isPointerInsideToolbar)
+        {
+            vm.IsToolbarVisible = false;
         }
     }
 
@@ -80,6 +227,11 @@ public partial class SessionViewerView : UserControl
 
     private void OnRemoteSurfacePointerMoved(object? sender, PointerEventArgs e)
     {
+        if (e.GetPosition(this).Y <= 22)
+        {
+            RevealToolbar();
+        }
+
         if (DataContext is SessionViewerViewModel vm && TryGetNormalizedPointer(e, out double nx, out double ny))
         {
             vm.SendViewerPointerMove(nx, ny);
@@ -88,7 +240,19 @@ public partial class SessionViewerView : UserControl
 
     private void OnRemoteSurfacePointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (DataContext is not SessionViewerViewModel vm || !vm.IsViewerSession || !vm.IsControlEnabled)
+        if (DataContext is not SessionViewerViewModel vm)
+        {
+            return;
+        }
+
+        if (vm.HasAnyPopoverOpen)
+        {
+            vm.ClosePopoversCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+
+        if (!vm.IsViewerSession || !vm.IsControlEnabled)
         {
             return;
         }
@@ -129,16 +293,14 @@ public partial class SessionViewerView : UserControl
 
     private void OnRemoteSurfacePointerWheelChanged(object? sender, PointerWheelEventArgs e)
     {
-        if (DataContext is not SessionViewerViewModel vm || !TryGetNormalizedPointer(e, out double nx, out double ny))
+        if (DataContext is SessionViewerViewModel vm && TryGetNormalizedPointer(e, out double nx, out double ny))
         {
-            return;
+            // Avalonia positive Delta.Y = wheel up (+120 Win32 WHEEL_DELTA); Delta.X = horizontal wheel
+            double deltaX = e.Delta.X * 120.0;
+            double deltaY = e.Delta.Y * 120.0;
+            vm.SendViewerScroll(deltaX, deltaY, nx, ny);
+            e.Handled = true;
         }
-
-        // Avalonia positive Delta.Y = wheel up (+120 Win32 WHEEL_DELTA); Delta.X = horizontal wheel
-        double deltaX = e.Delta.X * 120.0;
-        double deltaY = e.Delta.Y * 120.0;
-        vm.SendViewerScroll(deltaX, deltaY, nx, ny);
-        e.Handled = true;
     }
 
     private void OnRemoteSurfacePointerExited(object? sender, PointerEventArgs e)
@@ -150,6 +312,13 @@ public partial class SessionViewerView : UserControl
     {
         if (DataContext is not SessionViewerViewModel vm)
         {
+            return;
+        }
+
+        if (e.Key == Key.Escape && vm.HasAnyPopoverOpen)
+        {
+            vm.ClosePopoversCommand.Execute(null);
+            e.Handled = true;
             return;
         }
 
@@ -192,7 +361,7 @@ public partial class SessionViewerView : UserControl
         }
     }
 
-    private void OnRemoteSurfaceLostFocus(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    private void OnRemoteSurfaceLostFocus(object? sender, RoutedEventArgs e)
     {
         if (DataContext is SessionViewerViewModel vm)
         {

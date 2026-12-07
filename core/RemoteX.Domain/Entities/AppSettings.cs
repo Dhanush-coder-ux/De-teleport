@@ -14,9 +14,9 @@ public sealed record AppSettings
     public AppThemePreference Theme { get; init; } = AppThemePreference.Light;
     public string Language { get; init; } = "en-US";
 
-    // Display
-    public PreferredResolution PreferredResolution { get; init; } = PreferredResolution.Fhd1080p;
-    public PreferredFrameRate PreferredFrameRate { get; init; } = PreferredFrameRate.Fps60;
+    // Display (WAN-optimized defaults: 720p @ 30 FPS Balanced)
+    public PreferredResolution PreferredResolution { get; init; } = PreferredResolution.Hd720p;
+    public PreferredFrameRate PreferredFrameRate { get; init; } = PreferredFrameRate.Fps30;
     public VideoQualityPreset VideoQualityPreset { get; init; } = VideoQualityPreset.Balanced;
 
     // Security
@@ -28,7 +28,7 @@ public sealed record AppSettings
 
     // Network & WebRTC (STUN / TURN / LAN / Centralized Backend)
     public SignalingConnectionMode SignalingMode { get; init; } = SignalingConnectionMode.LanDirect;
-    public string BackendBaseUrl { get; init; } = "http://127.0.0.1:8000";
+    public string BackendBaseUrl { get; init; } = "http://157.180.41.252:8090";
     public int LanSignalingPort { get; init; } = 47920;
     public string StunServerUrl { get; init; } = "stun:stun.l.google.com:19302";
     public string TurnServerUrl { get; init; } = string.Empty;
@@ -58,7 +58,7 @@ public sealed record AppSettings
         RequestExpirationSeconds = Math.Clamp(RequestExpirationSeconds, 15, 120),
         RequireExplicitApproval = true, // Mandatory: no unattended access
         MaxSessionHistoryEntries = Math.Clamp(MaxSessionHistoryEntries, 5, 200),
-        BackendBaseUrl = string.IsNullOrWhiteSpace(BackendBaseUrl) ? "http://127.0.0.1:8000" : BackendBaseUrl.Trim().TrimEnd('/'),
+        BackendBaseUrl = string.IsNullOrWhiteSpace(BackendBaseUrl) ? "http://157.180.41.252:8090" : BackendBaseUrl.Trim().TrimEnd('/'),
         LanSignalingPort = Math.Clamp(LanSignalingPort, 1024, 65535),
         StunServerUrl = (StunServerUrl ?? string.Empty).Trim(),
         TurnServerUrl = (TurnServerUrl ?? string.Empty).Trim(),

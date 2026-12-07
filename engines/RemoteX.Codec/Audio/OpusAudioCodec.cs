@@ -16,11 +16,11 @@ public sealed class OpusAudioCodec : IAudioCodec
     private bool _disposed;
 
     public OpusAudioCodec()
-        : this(sampleRate: 48000, channels: 2, frameDurationMs: 20, bitrateBps: 64000)
+        : this(sampleRate: 48000, channels: 2, frameDurationMs: 20, bitrateBps: 96000)
     {
     }
 
-    public OpusAudioCodec(int sampleRate, int channels, int frameDurationMs = 20, int bitrateBps = 64000)
+    public OpusAudioCodec(int sampleRate, int channels, int frameDurationMs = 20, int bitrateBps = 96000)
     {
         if (sampleRate is not (8000 or 12000 or 16000 or 24000 or 48000))
         {
@@ -43,7 +43,7 @@ public sealed class OpusAudioCodec : IAudioCodec
 
         _encoder = OpusCodecFactory.CreateEncoder(sampleRate, channels, OpusApplication.OPUS_APPLICATION_AUDIO);
         _encoder.Bitrate = Math.Clamp(bitrateBps, 16000, 192000);
-        _encoder.Complexity = 5;
+        _encoder.Complexity = 7;
         _encoder.UseVBR = true;
         _encoder.UseConstrainedVBR = true;
         _encoder.UseInbandFEC = true;

@@ -1,0 +1,82 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: remotex-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-remotex}
+      POSTGRES_USER: ${POSTGRES_USER:-remotex}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-remotex_dev_only_change_me}
+    volumes:
+      - remotex_pg_data:/var/lib/postgresql/data
+    networks:
+      - remotex_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-remotex} -d ${POSTGRES_DB:-remotex}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    container_name: remotex-redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${REDIS_PASSWORD:-remotex_redis_dev_change_me}
+    volumes:
+      - remotex_redis_data:/data
+    networks:
+      - remotex_internal
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD:-remotex_redis_dev_change_me} ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  coturn:
+    image: coturn/coturn:4.6.3-alpine
+    container_name: remotex-coturn
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/etc/remotex-coturn/entrypoint.sh"]
+    environment:
+      TURN_LISTENING_PORT: ${TURN_LISTENING_PORT:-3478}
+      TURN_TLS_LISTENING_PORT: ${TURN_TLS_LISTENING_PORT:-5349}
+      TURN_MIN_PORT: ${TURN_MIN_PORT:-49160}
+      TURN_MAX_PORT: ${TURN_MAX_PORT:-49200}
+      TURN_REALM: ${TURN_REALM:-remotex.local}
+      TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:-dev-only-turn-shared-secret-replace-before-prod-32b}
+      TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
+      TURN_TLS_CERT_FILE: ${TURN_TLS_CERT_FILE:-}
+      TURN_TLS_KEY_FILE: ${TURN_TLS_KEY_FILE:-}
+      TURN_DENY_PRIVATE_PEERS: ${TURN_DENY_PRIVATE_PEERS:-false}
+      TURN_VERBOSE: ${TURN_VERBOSE:-false}
+    volumes:
+      - ./infra/coturn/entrypoint.sh:/etc/remotex-coturn/entrypoint.sh:ro
+    ports:
+      - "${TURN_LISTENING_PORT:-3478}:${TURN_LISTENING_PORT:-3478}/udp"
+      - "${TURN_LISTENING_PORT:-3478}:${TURN_LISTENING_PORT:-3478}/tcp"
+      - "${TURN_TLS_LISTENING_PORT:-5349}:${TURN_TLS_LISTENING_PORT:-5349}/tcp"
+      - "${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/udp"
+    networks:
+      - remotex_internal
+    healthcheck:
+      test: ["CMD-SHELL", "turnutils_stunclient -p ${TURN_LISTENING_PORT:-3478} 127.0.0.1 >/dev/null 2>&1 || nc -z 127.0.0.1 ${TURN_LISTENING_PORT:-3478}"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+volumes:
+  remotex_pg_data:
+  remotex_redis_data:
+
+networks:
+  remotex_internal:
+    name: remotex_internal
+    driver: bridge

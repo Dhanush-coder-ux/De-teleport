@@ -126,7 +126,7 @@ public sealed class DeviceIdentityService : IDeviceIdentityService, IDisposable
     private static string GetSafeDefaultAlias()
     {
         string machine = Environment.MachineName;
-        return string.IsNullOrWhiteSpace(machine) ? "RemoteX-Device" : machine.Trim();
+        return string.IsNullOrWhiteSpace(machine) ? "De-Tele-Device" : machine.Trim();
     }
 
     public void Dispose() => _gate.Dispose();

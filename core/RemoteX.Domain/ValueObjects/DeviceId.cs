@@ -95,7 +95,7 @@ public readonly record struct DeviceId
     public static DeviceId Parse(string input)
         => TryParse(input, out var id)
             ? id
-            : throw new FormatException($"'{input}' is not a valid RemoteX Device ID (expected 9 digits, e.g. 482-910-374).");
+            : throw new FormatException($"'{input}' is not a valid De-Tele Device ID (expected 9 digits, e.g. 482-910-374).");
 
     public static bool IsValid(string? input) => TryParse(input, out _);
 

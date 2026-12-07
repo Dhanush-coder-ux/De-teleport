@@ -14,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cwctype>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -337,4 +338,98 @@ namespace remotex::native
         std::mutex _queueMutex;
         std::deque<Microsoft::WRL::ComPtr<IMFMediaEvent>> _events;
     };
+
+    /// Prioritizes dedicated GPU hardware MFTs (NVIDIA NVENC > AMD/Intel > Microsoft DX12 AVC).
+    inline int ScoreHardwareMftName(const std::wstring& name) noexcept
+    {
+        std::wstring lower;
+        lower.reserve(name.size());
+        for (wchar_t ch : name)
+        {
+            lower.push_back(static_cast<wchar_t>(std::towlower(ch)));
+        }
+
+        if (lower.find(L"nvidia") != std::wstring::npos || lower.find(L"nvenc") != std::wstring::npos)
+        {
+            return 100;
+        }
+        if (lower.find(L"amd") != std::wstring::npos || lower.find(L"amf") != std::wstring::npos || lower.find(L"radeon") != std::wstring::npos)
+        {
+            return 80;
+        }
+        if (lower.find(L"intel") != std::wstring::npos || lower.find(L"quicksync") != std::wstring::npos || lower.find(L"qsv") != std::wstring::npos)
+        {
+            return 75;
+        }
+        if (lower.find(L"dx12") != std::wstring::npos)
+        {
+            return 25;
+        }
+        return 50;
+    }
+
+    /// Fixed-point bilinear BGRA32 downscaling fused directly with BT.601 studio-swing NV12 conversion
+    /// to preserve thin desktop UI typography when downscaling 1080p/1440p -> 720p without extra buffers.
+    inline void ConvertBgraToNv12DownscaledBilinearCpu(
+        const uint8_t* bgra,
+        int32_t srcW,
+        int32_t srcH,
+        int32_t bgraStride,
+        uint8_t* nv12Y,
+        int32_t dstW,
+        int32_t dstH,
+        int32_t yStride,
+        uint8_t* nv12Uv,
+        int32_t uvStride) noexcept
+    {
+        if (srcW == dstW && srcH == dstH)
+        {
+            ConvertBgraToNv12Cpu(bgra, dstW, dstH, bgraStride, nv12Y, yStride, nv12Uv, uvStride);
+            return;
+        }
+
+        for (int32_t y = 0; y < dstH; ++y)
+        {
+            const uint64_t fyFP = (static_cast<uint64_t>(y) * (static_cast<uint64_t>(std::max(1, srcH - 1)) << 16)) / static_cast<uint64_t>(std::max(1, dstH - 1));
+            const int32_t sy0 = static_cast<int32_t>(fyFP >> 16);
+            const int32_t sy1 = std::min(sy0 + 1, srcH - 1);
+            const int32_t wy1 = static_cast<int32_t>((fyFP & 0xFFFF) >> 8); // 0..255
+            const int32_t wy0 = 256 - wy1;
+
+            const uint8_t* row0 = bgra + static_cast<size_t>(sy0) * bgraStride;
+            const uint8_t* row1 = bgra + static_cast<size_t>(sy1) * bgraStride;
+            uint8_t* dstY = nv12Y + static_cast<size_t>(y) * yStride;
+            uint8_t* dstUv = (y & 1) == 0 ? (nv12Uv + static_cast<size_t>(y / 2) * uvStride) : nullptr;
+
+            for (int32_t x = 0; x < dstW; ++x)
+            {
+                const uint64_t fxFP = (static_cast<uint64_t>(x) * (static_cast<uint64_t>(std::max(1, srcW - 1)) << 16)) / static_cast<uint64_t>(std::max(1, dstW - 1));
+                const int32_t sx0 = static_cast<int32_t>(fxFP >> 16);
+                const int32_t sx1 = std::min(sx0 + 1, srcW - 1);
+                const int32_t wx1 = static_cast<int32_t>((fxFP & 0xFFFF) >> 8);
+                const int32_t wx0 = 256 - wx1;
+
+                const uint8_t* p00 = row0 + static_cast<size_t>(sx0) * 4;
+                const uint8_t* p01 = row0 + static_cast<size_t>(sx1) * 4;
+                const uint8_t* p10 = row1 + static_cast<size_t>(sx0) * 4;
+                const uint8_t* p11 = row1 + static_cast<size_t>(sx1) * 4;
+
+                const int32_t w00 = (wx0 * wy0) >> 8;
+                const int32_t w01 = (wx1 * wy0) >> 8;
+                const int32_t w10 = (wx0 * wy1) >> 8;
+                const int32_t w11 = (wx1 * wy1) >> 8;
+
+                const int32_t b = (p00[0] * w00 + p01[0] * w01 + p10[0] * w10 + p11[0] * w11 + 128) >> 8;
+                const int32_t g = (p00[1] * w00 + p01[1] * w01 + p10[1] * w10 + p11[1] * w11 + 128) >> 8;
+                const int32_t r = (p00[2] * w00 + p01[2] * w01 + p10[2] * w10 + p11[2] * w11 + 128) >> 8;
+
+                dstY[x] = ClampByte(((66 * r + 129 * g + 25 * b + 128) >> 8) + 16);
+                if (dstUv && (x & 1) == 0 && (x + 1) < dstW)
+                {
+                    dstUv[x] = ClampByte(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
+                    dstUv[x + 1] = ClampByte(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
+                }
+            }
+        }
+    }
 }

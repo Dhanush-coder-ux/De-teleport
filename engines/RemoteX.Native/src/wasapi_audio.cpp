@@ -536,18 +536,34 @@ namespace
             }
 
             const double ratio = static_cast<double>(srcFmt.sampleRate) / static_cast<double>(_targetSampleRate);
-            const size_t dstFrames = std::max<size_t>(
-                1,
-                static_cast<size_t>(std::llround(static_cast<double>(srcFrames) / ratio)));
-            for (size_t i = 0; i < dstFrames; ++i)
+            double pos = _capResamplePhase;
+            while (pos < static_cast<double>(srcFrames))
             {
-                double srcPos = static_cast<double>(i) * ratio;
-                size_t idx0 = std::min(static_cast<size_t>(srcPos), static_cast<size_t>(srcFrames - 1));
-                size_t idx1 = std::min(idx0 + 1, static_cast<size_t>(srcFrames - 1));
-                float t = static_cast<float>(srcPos - static_cast<double>(idx0));
+                float l = 0.0f;
+                float r = 0.0f;
+                if (pos < 0.0)
+                {
+                    float t = static_cast<float>(pos + 1.0);
+                    l = _capPrevL * (1.0f - t) + scratchStereo[0] * t;
+                    r = _capPrevR * (1.0f - t) + scratchStereo[1] * t;
+                }
+                else
+                {
+                    size_t idx0 = static_cast<size_t>(pos);
+                    size_t idx1 = idx0 + 1;
+                    float t = static_cast<float>(pos - static_cast<double>(idx0));
+                    if (idx1 < static_cast<size_t>(srcFrames))
+                    {
+                        l = scratchStereo[idx0 * 2] * (1.0f - t) + scratchStereo[idx1 * 2] * t;
+                        r = scratchStereo[idx0 * 2 + 1] * (1.0f - t) + scratchStereo[idx1 * 2 + 1] * t;
+                    }
+                    else
+                    {
+                        l = scratchStereo[idx0 * 2];
+                        r = scratchStereo[idx0 * 2 + 1];
+                    }
+                }
 
-                float l = scratchStereo[idx0 * 2] * (1.0f - t) + scratchStereo[idx1 * 2] * t;
-                float r = scratchStereo[idx0 * 2 + 1] * (1.0f - t) + scratchStereo[idx1 * 2 + 1] * t;
                 if (_targetChannels == 1)
                 {
                     outAccum.push_back(FloatToInt16(0.5f * (l + r)));
@@ -557,8 +573,18 @@ namespace
                     outAccum.push_back(FloatToInt16(l));
                     outAccum.push_back(FloatToInt16(r));
                 }
+
+                pos += ratio;
             }
+
+            _capPrevL = scratchStereo[(static_cast<size_t>(srcFrames) - 1) * 2];
+            _capPrevR = scratchStereo[(static_cast<size_t>(srcFrames) - 1) * 2 + 1];
+            _capResamplePhase = pos - static_cast<double>(srcFrames);
         }
+
+        double _capResamplePhase = 0.0;
+        float _capPrevL = 0.0f;
+        float _capPrevR = 0.0f;
 
         int32_t _targetSampleRate;
         int32_t _targetChannels;
@@ -581,8 +607,9 @@ namespace
             : _inputSampleRate(inputSampleRate)
             , _inputChannels(inputChannels)
         {
-            // Cap jitter ring buffer to ~200 ms to avoid latency buildup
-            _maxRingSamples = static_cast<size_t>((_inputSampleRate / 5) * _inputChannels);
+            // Keep ~60 ms jitter prefill and cap ring buffer at ~300 ms for WAN resilience
+            _prefillSamples = static_cast<size_t>((_inputSampleRate / 1000) * 60 * _inputChannels);
+            _maxRingSamples = static_cast<size_t>((_inputSampleRate * 3 / 10) * _inputChannels);
         }
 
         ~WasapiAudioPlayer()
@@ -759,7 +786,7 @@ namespace
                 return;
             }
 
-            const REFERENCE_TIME bufferDuration = 600000; // 60 ms low-latency shared buffer
+            const REFERENCE_TIME bufferDuration = 800000; // 80 ms shared WASAPI buffer for WAN jitter stability
             hr = audioClient->Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
                 0,
@@ -804,9 +831,14 @@ namespace
             ::SetEvent(_readyEvent);
 
             std::vector<int16_t> pulledPcm;
+            bool primed = false;
+            double resamplePos = 0.0;
+            float prevL = 0.0f;
+            float prevR = 0.0f;
+
             while (_running.load(std::memory_order_acquire))
             {
-                DWORD waitRes = ::WaitForSingleObject(_stopEvent, 8);
+                DWORD waitRes = ::WaitForSingleObject(_stopEvent, 5);
                 if (waitRes == WAIT_OBJECT_0 || !_running.load(std::memory_order_acquire))
                 {
                     break;
@@ -825,56 +857,128 @@ namespace
                     continue;
                 }
 
+                const float gain = _muted.load(std::memory_order_acquire)
+                    ? 0.0f
+                    : _volume.load(std::memory_order_acquire);
+                const double srcPerDst = static_cast<double>(_inputSampleRate) / static_cast<double>(dstFmt.sampleRate);
+
+                UINT32 framesToWrite = 0;
+                size_t availableSamples = 0;
+                bool emitSilence = false;
+
+                {
+                    std::lock_guard<std::mutex> lock(_queueMutex);
+                    const size_t queuedSamples = _ringQueue.size();
+                    if (!primed)
+                    {
+                        if (queuedSamples >= _prefillSamples)
+                        {
+                            primed = true;
+                            resamplePos = 0.0;
+                            prevL = 0.0f;
+                            prevR = 0.0f;
+                        }
+                        else
+                        {
+                            emitSilence = true;
+                            framesToWrite = framesAvailable;
+                        }
+                    }
+
+                    if (primed)
+                    {
+                        const size_t queuedFrames = queuedSamples / static_cast<size_t>(_inputChannels);
+                        if (queuedFrames < 2 && queuedFrames == 0)
+                        {
+                            primed = false;
+                            emitSilence = true;
+                            framesToWrite = framesAvailable;
+                        }
+                        else
+                        {
+                            // Compute how many destination frames can be rendered cleanly without zero-padding gaps
+                            size_t maxRenderable = 0;
+                            if (queuedFrames > 0)
+                            {
+                                double availSrc = static_cast<double>(queuedFrames) - resamplePos;
+                                if (availSrc > 0.5)
+                                {
+                                    maxRenderable = static_cast<size_t>(std::floor(availSrc / srcPerDst));
+                                }
+                            }
+
+                            framesToWrite = static_cast<UINT32>(std::min<size_t>(framesAvailable, maxRenderable));
+                            if (framesToWrite == 0)
+                            {
+                                // Wait briefly for incoming packet unless hardware buffer is nearly drained
+                                if (padding <= (bufferFrameCount / 6))
+                                {
+                                    primed = false;
+                                    emitSilence = true;
+                                    framesToWrite = framesAvailable;
+                                }
+                                else
+                                {
+                                    continue;
+                                }
+                            }
+                            else
+                            {
+                                double endSrcPos = resamplePos + static_cast<double>(framesToWrite) * srcPerDst;
+                                size_t consumeFrames = std::min(queuedFrames, static_cast<size_t>(std::floor(endSrcPos)));
+                                size_t needCopyFrames = std::min(queuedFrames, consumeFrames + 2);
+                                availableSamples = needCopyFrames * static_cast<size_t>(_inputChannels);
+                                pulledPcm.assign(_ringQueue.begin(), _ringQueue.begin() + static_cast<ptrdiff_t>(availableSamples));
+                                if (consumeFrames > 0)
+                                {
+                                    size_t eraseSamples = consumeFrames * static_cast<size_t>(_inputChannels);
+                                    _ringQueue.erase(_ringQueue.begin(), _ringQueue.begin() + static_cast<ptrdiff_t>(eraseSamples));
+                                }
+
+                                if (consumeFrames > 0)
+                                {
+                                    size_t lastIdx = (consumeFrames - 1) * static_cast<size_t>(_inputChannels);
+                                    prevL = static_cast<float>(pulledPcm[lastIdx]) / 32768.0f;
+                                    prevR = _inputChannels == 1 ? prevL : (static_cast<float>(pulledPcm[lastIdx + 1]) / 32768.0f);
+                                }
+                            }
+                        }
+                    }
+                }
+
                 BYTE* renderBuffer = nullptr;
-                hr = renderClient->GetBuffer(framesAvailable, &renderBuffer);
+                hr = renderClient->GetBuffer(framesToWrite, &renderBuffer);
                 if (FAILED(hr) || !renderBuffer)
                 {
                     continue;
                 }
 
-                const float gain = _muted.load(std::memory_order_acquire)
-                    ? 0.0f
-                    : _volume.load(std::memory_order_acquire);
-
-                const double srcPerDst = static_cast<double>(_inputSampleRate) / static_cast<double>(dstFmt.sampleRate);
-                const size_t neededInputFrames = std::max<size_t>(
-                    1,
-                    static_cast<size_t>(std::ceil(static_cast<double>(framesAvailable) * srcPerDst)));
-                const size_t neededSamples = neededInputFrames * static_cast<size_t>(_inputChannels);
-
-                size_t availableSamples = 0;
+                if (emitSilence || pulledPcm.empty() || gain <= 0.0001f)
                 {
-                    std::lock_guard<std::mutex> lock(_queueMutex);
-                    availableSamples = std::min(_ringQueue.size(), neededSamples);
-                    if (availableSamples > 0)
-                    {
-                        pulledPcm.assign(_ringQueue.begin(), _ringQueue.begin() + static_cast<ptrdiff_t>(availableSamples));
-                        _ringQueue.erase(_ringQueue.begin(), _ringQueue.begin() + static_cast<ptrdiff_t>(availableSamples));
-                    }
-                    else
-                    {
-                        pulledPcm.clear();
-                    }
-                }
-
-                if (pulledPcm.empty() || gain <= 0.0001f)
-                {
-                    renderClient->ReleaseBuffer(framesAvailable, AUDCLNT_BUFFERFLAGS_SILENT);
+                    renderClient->ReleaseBuffer(framesToWrite, AUDCLNT_BUFFERFLAGS_SILENT);
                     continue;
                 }
 
-                const size_t availableFrames = availableSamples / static_cast<size_t>(_inputChannels);
-                for (UINT32 f = 0; f < framesAvailable; ++f)
+                const size_t pulledFrames = pulledPcm.size() / static_cast<size_t>(_inputChannels);
+                for (UINT32 f = 0; f < framesToWrite; ++f)
                 {
                     uint8_t* dstFrame = renderBuffer + static_cast<size_t>(f) * static_cast<size_t>(dstFmt.blockAlign);
-                    double srcPos = static_cast<double>(f) * srcPerDst;
-                    size_t idx0 = static_cast<size_t>(srcPos);
+                    double srcPos = resamplePos + static_cast<double>(f) * srcPerDst;
 
                     float left = 0.0f;
                     float right = 0.0f;
-                    if (idx0 < availableFrames)
+                    if (srcPos < 0.0)
                     {
-                        size_t idx1 = std::min(idx0 + 1, availableFrames - 1);
+                        float t = static_cast<float>(srcPos + 1.0);
+                        float nL = static_cast<float>(pulledPcm[0]) / 32768.0f;
+                        float nR = _inputChannels == 1 ? nL : (static_cast<float>(pulledPcm[1]) / 32768.0f);
+                        left = (prevL * (1.0f - t) + nL * t) * gain;
+                        right = (prevR * (1.0f - t) + nR * t) * gain;
+                    }
+                    else
+                    {
+                        size_t idx0 = std::min(static_cast<size_t>(srcPos), pulledFrames - 1);
+                        size_t idx1 = std::min(idx0 + 1, pulledFrames - 1);
                         float t = static_cast<float>(srcPos - static_cast<double>(idx0));
                         if (_inputChannels == 1)
                         {
@@ -909,7 +1013,15 @@ namespace
                     }
                 }
 
-                renderClient->ReleaseBuffer(framesAvailable, 0);
+                double consumedTotal = resamplePos + static_cast<double>(framesToWrite) * srcPerDst;
+                size_t consumedWhole = static_cast<size_t>(std::floor(consumedTotal));
+                resamplePos = consumedTotal - static_cast<double>(consumedWhole);
+                if (resamplePos >= 1.0)
+                {
+                    resamplePos = 0.0;
+                }
+
+                renderClient->ReleaseBuffer(framesToWrite, 0);
             }
 
             audioClient->Stop();
@@ -917,6 +1029,7 @@ namespace
 
         int32_t _inputSampleRate;
         int32_t _inputChannels;
+        size_t _prefillSamples = 0;
         size_t _maxRingSamples;
 
         std::mutex _lifecycleMutex;

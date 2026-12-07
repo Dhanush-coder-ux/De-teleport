@@ -46,7 +46,7 @@ public sealed class BackendClientUnitTests
     {
         var defaults = AppSettings.CreateDefaults().Sanitize();
         Assert.Equal(SignalingConnectionMode.LanDirect, defaults.SignalingMode);
-        Assert.Equal("http://127.0.0.1:8000", defaults.BackendBaseUrl);
+        Assert.Equal("http://157.180.41.252:8090", defaults.BackendBaseUrl);
     }
 
     [Fact]

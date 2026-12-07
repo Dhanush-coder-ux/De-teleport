@@ -591,7 +591,7 @@ public sealed class AuthenticatedLanSignalingServer : IAsyncDisposable
                     SessionId = sessionId,
                     SessionAuthToken = authToken,
                     Reason = reason,
-                    HostDisplayName = localId.Value?.DeviceAlias ?? "RemoteX Host",
+                    HostDisplayName = localId.Value?.DeviceAlias ?? "De-Tele Host",
                     HostOs = OperatingSystem.IsWindows() ? "Windows" : "Desktop"
                 }, ct).ConfigureAwait(false);
 

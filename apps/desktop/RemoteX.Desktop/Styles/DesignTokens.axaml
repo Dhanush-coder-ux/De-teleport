@@ -1,98 +1,151 @@
 <ResourceDictionary xmlns="https://github.com/avaloniaui"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-  <!-- Spacing & Radius Tokens -->
-  <CornerRadius x:Key="RadiusSm">6</CornerRadius>
-  <CornerRadius x:Key="RadiusMd">8</CornerRadius>
-  <CornerRadius x:Key="RadiusLg">12</CornerRadius>
+  <!-- 8-Point Spacing & Geometry Tokens -->
+  <CornerRadius x:Key="RadiusXs">6</CornerRadius>
+  <CornerRadius x:Key="RadiusSm">10</CornerRadius>
+  <CornerRadius x:Key="RadiusMd">14</CornerRadius>
+  <CornerRadius x:Key="RadiusLg">20</CornerRadius>
   <CornerRadius x:Key="RadiusPill">999</CornerRadius>
 
-  <Thickness x:Key="CardPadding">20</Thickness>
-  <Thickness x:Key="CompactCardPadding">14</Thickness>
-  <Thickness x:Key="PagePadding">28,24,28,28</Thickness>
-
-  <x:Double x:Key="SidebarWidth">228</x:Double>
+  <x:Double x:Key="SidebarWidth">224</x:Double>
   <x:Double x:Key="FontSizeCaption">12</x:Double>
   <x:Double x:Key="FontSizeBody">13.5</x:Double>
   <x:Double x:Key="FontSizeSubtitle">15</x:Double>
   <x:Double x:Key="FontSizeTitle">18</x:Double>
-  <x:Double x:Key="FontSizePageTitle">22</x:Double>
-  <x:Double x:Key="FontSizeCode">20</x:Double>
+  <x:Double x:Key="FontSizePageTitle">24</x:Double>
+
+  <FontFamily x:Key="SystemFont">Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI, -apple-system, BlinkMacSystemFont, sans-serif</FontFamily>
+  <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas, SFMono-Regular, monospace</FontFamily>
 
   <ResourceDictionary.ThemeDictionaries>
-    <!-- Default Light Theme -->
+    <!-- macOS Sequoia / Tahoe Light Glass Palette -->
     <ResourceDictionary x:Key="Light">
-      <SolidColorBrush x:Key="AppBackgroundBrush" Color="#F5F7FA" />
-      <SolidColorBrush x:Key="SidebarBackgroundBrush" Color="#FFFFFF" />
-      <SolidColorBrush x:Key="SurfacePrimaryBrush" Color="#FFFFFF" />
-      <SolidColorBrush x:Key="SurfaceSecondaryBrush" Color="#F1F5F9" />
-      <SolidColorBrush x:Key="SurfaceSubtleBrush" Color="#F8FAFC" />
-      <SolidColorBrush x:Key="SurfaceHoverBrush" Color="#EEF2F7" />
+      <Color x:Key="WindowTintColor">#E6EBF5</Color>
+      <Color x:Key="MeshGlowPrimaryColor">#5C3B82F6</Color>
+      <Color x:Key="MeshGlowSecondaryColor">#4A8B5CF6</Color>
+      <Color x:Key="MeshGlowTertiaryColor">#3D06B6D4</Color>
 
-      <SolidColorBrush x:Key="BorderSubtleBrush" Color="#E2E8F0" />
-      <SolidColorBrush x:Key="BorderStrongBrush" Color="#CBD5E1" />
+      <SolidColorBrush x:Key="AppBackgroundBrush" Color="#E3E9F4" />
+      <SolidColorBrush x:Key="SidebarBackgroundBrush" Color="#D6FFFFFF" />
+      <SolidColorBrush x:Key="SurfacePrimaryBrush" Color="#CCFFFFFF" />
+      <SolidColorBrush x:Key="SurfaceElevatedBrush" Color="#E6FFFFFF" />
+      <SolidColorBrush x:Key="SurfaceSecondaryBrush" Color="#9EDDE4F0" />
+      <SolidColorBrush x:Key="SurfaceSubtleBrush" Color="#80FFFFFF" />
+      <SolidColorBrush x:Key="SurfaceInputBrush" Color="#B8FFFFFF" />
+      <SolidColorBrush x:Key="SurfaceHoverBrush" Color="#BFE0E7F3" />
+      <SolidColorBrush x:Key="FloatingGlassBrush" Color="#EDFFFFFF" />
 
-      <SolidColorBrush x:Key="TextPrimaryBrush" Color="#0F172A" />
-      <SolidColorBrush x:Key="TextSecondaryBrush" Color="#475569" />
-      <SolidColorBrush x:Key="TextMutedBrush" Color="#64748B" />
+      <LinearGradientBrush x:Key="GlassSpecularBorderBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+        <GradientStop Offset="0" Color="#FFFFFFFF" />
+        <GradientStop Offset="0.45" Color="#80FFFFFF" />
+        <GradientStop Offset="1" Color="#260F172A" />
+      </LinearGradientBrush>
+
+      <LinearGradientBrush x:Key="GlassTopHighlightBrush" StartPoint="0%,0%" EndPoint="100%,0%">
+        <GradientStop Offset="0" Color="#1AFFFFFF" />
+        <GradientStop Offset="0.5" Color="#E6FFFFFF" />
+        <GradientStop Offset="1" Color="#1AFFFFFF" />
+      </LinearGradientBrush>
+
+      <SolidColorBrush x:Key="BorderSubtleBrush" Color="#180F172A" />
+      <SolidColorBrush x:Key="BorderStrongBrush" Color="#2B0F172A" />
+      <SolidColorBrush x:Key="BorderGlassBrush" Color="#CCFFFFFF" />
+
+      <SolidColorBrush x:Key="TextPrimaryBrush" Color="#14161B" />
+      <SolidColorBrush x:Key="TextSecondaryBrush" Color="#474C59" />
+      <SolidColorBrush x:Key="TextMutedBrush" Color="#6F7687" />
       <SolidColorBrush x:Key="TextOnAccentBrush" Color="#FFFFFF" />
 
-      <SolidColorBrush x:Key="AccentPrimaryBrush" Color="#2563EB" />
-      <SolidColorBrush x:Key="AccentHoverBrush" Color="#1D4ED8" />
-      <SolidColorBrush x:Key="AccentPressedBrush" Color="#1E40AF" />
-      <SolidColorBrush x:Key="AccentSoftBrush" Color="#EFF6FF" />
-      <SolidColorBrush x:Key="AccentSoftBorderBrush" Color="#BFDBFE" />
+      <SolidColorBrush x:Key="AccentPrimaryBrush" Color="#007AFF" />
+      <SolidColorBrush x:Key="AccentHoverBrush" Color="#0066D6" />
+      <SolidColorBrush x:Key="AccentPressedBrush" Color="#004EA6" />
+      <SolidColorBrush x:Key="AccentSecondaryBrush" Color="#7C6AE6" />
+      <SolidColorBrush x:Key="AccentSoftBrush" Color="#1C007AFF" />
+      <SolidColorBrush x:Key="AccentSoftBorderBrush" Color="#45007AFF" />
 
-      <SolidColorBrush x:Key="SuccessBrush" Color="#15803D" />
-      <SolidColorBrush x:Key="SuccessSoftBrush" Color="#DCFCE7" />
-      <SolidColorBrush x:Key="WarningBrush" Color="#B45309" />
-      <SolidColorBrush x:Key="WarningSoftBrush" Color="#FEF3C7" />
-      <SolidColorBrush x:Key="DangerBrush" Color="#DC2626" />
-      <SolidColorBrush x:Key="DangerHoverBrush" Color="#B91C1C" />
-      <SolidColorBrush x:Key="DangerSoftBrush" Color="#FEE2E2" />
+      <SolidColorBrush x:Key="SuccessBrush" Color="#1F8B4D" />
+      <SolidColorBrush x:Key="SuccessSoftBrush" Color="#1F28CD41" />
+      <SolidColorBrush x:Key="WarningBrush" Color="#B25000" />
+      <SolidColorBrush x:Key="WarningSoftBrush" Color="#24FF9500" />
+      <SolidColorBrush x:Key="DangerBrush" Color="#D70015" />
+      <SolidColorBrush x:Key="DangerHoverBrush" Color="#B30012" />
+      <SolidColorBrush x:Key="DangerSoftBrush" Color="#1CFF3B30" />
 
-      <SolidColorBrush x:Key="OfflineBrush" Color="#64748B" />
-      <SolidColorBrush x:Key="OfflineSoftBrush" Color="#F1F5F9" />
-      <SolidColorBrush x:Key="OverlayBackdropBrush" Color="#660F172A" />
-      <SolidColorBrush x:Key="CanvasSurfaceBrush" Color="#0F172A" />
-      <SolidColorBrush x:Key="CanvasCardBrush" Color="#1E293B" />
+      <SolidColorBrush x:Key="OfflineBrush" Color="#6F7687" />
+      <SolidColorBrush x:Key="OfflineSoftBrush" Color="#1F6F7687" />
+      <SolidColorBrush x:Key="OverlayBackdropBrush" Color="#660B101B" />
+      <SolidColorBrush x:Key="CanvasSurfaceBrush" Color="#06080E" />
+      <SolidColorBrush x:Key="CanvasCardBrush" Color="#E6141926" />
+
+      <BoxShadows x:Key="GlassCardShadow">0 12 32 -4 #240F172A, 0 2 8 0 #120F172A</BoxShadows>
+      <BoxShadows x:Key="FloatingSidebarShadow">0 16 38 -4 #290F172A</BoxShadows>
+      <BoxShadows x:Key="FloatingHudShadow">0 12 32 0 #38000000</BoxShadows>
+      <BoxShadows x:Key="PopoverShadow">0 20 48 0 #42000000</BoxShadows>
     </ResourceDictionary>
 
-    <!-- Dark Theme -->
+    <!-- macOS Sequoia / Tahoe Dark Glass Palette -->
     <ResourceDictionary x:Key="Dark">
-      <SolidColorBrush x:Key="AppBackgroundBrush" Color="#0B1120" />
-      <SolidColorBrush x:Key="SidebarBackgroundBrush" Color="#111827" />
-      <SolidColorBrush x:Key="SurfacePrimaryBrush" Color="#162032" />
-      <SolidColorBrush x:Key="SurfaceSecondaryBrush" Color="#1E293B" />
-      <SolidColorBrush x:Key="SurfaceSubtleBrush" Color="#131C2E" />
-      <SolidColorBrush x:Key="SurfaceHoverBrush" Color="#243247" />
+      <Color x:Key="WindowTintColor">#0B0F1A</Color>
+      <Color x:Key="MeshGlowPrimaryColor">#522563EB</Color>
+      <Color x:Key="MeshGlowSecondaryColor">#457C3AED</Color>
+      <Color x:Key="MeshGlowTertiaryColor">#360EA5E9</Color>
 
-      <SolidColorBrush x:Key="BorderSubtleBrush" Color="#263348" />
-      <SolidColorBrush x:Key="BorderStrongBrush" Color="#334155" />
+      <SolidColorBrush x:Key="AppBackgroundBrush" Color="#090D16" />
+      <SolidColorBrush x:Key="SidebarBackgroundBrush" Color="#9E141B2B" />
+      <SolidColorBrush x:Key="SurfacePrimaryBrush" Color="#8F161E2F" />
+      <SolidColorBrush x:Key="SurfaceElevatedBrush" Color="#B81B253A" />
+      <SolidColorBrush x:Key="SurfaceSecondaryBrush" Color="#5926324B" />
+      <SolidColorBrush x:Key="SurfaceSubtleBrush" Color="#52101624" />
+      <SolidColorBrush x:Key="SurfaceInputBrush" Color="#6B0B101C" />
+      <SolidColorBrush x:Key="SurfaceHoverBrush" Color="#732B3954" />
+      <SolidColorBrush x:Key="FloatingGlassBrush" Color="#D9131926" />
 
-      <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F1F5F9" />
-      <SolidColorBrush x:Key="TextSecondaryBrush" Color="#CBD5E1" />
-      <SolidColorBrush x:Key="TextMutedBrush" Color="#94A3B8" />
+      <LinearGradientBrush x:Key="GlassSpecularBorderBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+        <GradientStop Offset="0" Color="#47FFFFFF" />
+        <GradientStop Offset="0.4" Color="#1FFFFFFF" />
+        <GradientStop Offset="1" Color="#0FFFFFFF" />
+      </LinearGradientBrush>
+
+      <LinearGradientBrush x:Key="GlassTopHighlightBrush" StartPoint="0%,0%" EndPoint="100%,0%">
+        <GradientStop Offset="0" Color="#08FFFFFF" />
+        <GradientStop Offset="0.5" Color="#42FFFFFF" />
+        <GradientStop Offset="1" Color="#08FFFFFF" />
+      </LinearGradientBrush>
+
+      <SolidColorBrush x:Key="BorderSubtleBrush" Color="#24FFFFFF" />
+      <SolidColorBrush x:Key="BorderStrongBrush" Color="#3BFFFFFF" />
+      <SolidColorBrush x:Key="BorderGlassBrush" Color="#3DFFFFFF" />
+
+      <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F5F7FC" />
+      <SolidColorBrush x:Key="TextSecondaryBrush" Color="#C3CCE0" />
+      <SolidColorBrush x:Key="TextMutedBrush" Color="#8A96B0" />
       <SolidColorBrush x:Key="TextOnAccentBrush" Color="#FFFFFF" />
 
-      <SolidColorBrush x:Key="AccentPrimaryBrush" Color="#3B82F6" />
-      <SolidColorBrush x:Key="AccentHoverBrush" Color="#2563EB" />
-      <SolidColorBrush x:Key="AccentPressedBrush" Color="#1D4ED8" />
-      <SolidColorBrush x:Key="AccentSoftBrush" Color="#172554" />
-      <SolidColorBrush x:Key="AccentSoftBorderBrush" Color="#1D4ED8" />
+      <SolidColorBrush x:Key="AccentPrimaryBrush" Color="#0A84FF" />
+      <SolidColorBrush x:Key="AccentHoverBrush" Color="#3399FF" />
+      <SolidColorBrush x:Key="AccentPressedBrush" Color="#0066CC" />
+      <SolidColorBrush x:Key="AccentSecondaryBrush" Color="#9B8BF4" />
+      <SolidColorBrush x:Key="AccentSoftBrush" Color="#2B0A84FF" />
+      <SolidColorBrush x:Key="AccentSoftBorderBrush" Color="#590A84FF" />
 
-      <SolidColorBrush x:Key="SuccessBrush" Color="#4ADE80" />
-      <SolidColorBrush x:Key="SuccessSoftBrush" Color="#052E16" />
-      <SolidColorBrush x:Key="WarningBrush" Color="#FBBF24" />
-      <SolidColorBrush x:Key="WarningSoftBrush" Color="#451A03" />
-      <SolidColorBrush x:Key="DangerBrush" Color="#F87171" />
-      <SolidColorBrush x:Key="DangerHoverBrush" Color="#DC2626" />
-      <SolidColorBrush x:Key="DangerSoftBrush" Color="#450A0A" />
+      <SolidColorBrush x:Key="SuccessBrush" Color="#30D158" />
+      <SolidColorBrush x:Key="SuccessSoftBrush" Color="#2630D158" />
+      <SolidColorBrush x:Key="WarningBrush" Color="#FFD60A" />
+      <SolidColorBrush x:Key="WarningSoftBrush" Color="#24FFD60A" />
+      <SolidColorBrush x:Key="DangerBrush" Color="#FF453A" />
+      <SolidColorBrush x:Key="DangerHoverBrush" Color="#E0372D" />
+      <SolidColorBrush x:Key="DangerSoftBrush" Color="#29FF453A" />
 
-      <SolidColorBrush x:Key="OfflineBrush" Color="#94A3B8" />
-      <SolidColorBrush x:Key="OfflineSoftBrush" Color="#1E293B" />
-      <SolidColorBrush x:Key="OverlayBackdropBrush" Color="#99020617" />
-      <SolidColorBrush x:Key="CanvasSurfaceBrush" Color="#020617" />
-      <SolidColorBrush x:Key="CanvasCardBrush" Color="#0F172A" />
+      <SolidColorBrush x:Key="OfflineBrush" Color="#8A96B0" />
+      <SolidColorBrush x:Key="OfflineSoftBrush" Color="#248A96B0" />
+      <SolidColorBrush x:Key="OverlayBackdropBrush" Color="#94050811" />
+      <SolidColorBrush x:Key="CanvasSurfaceBrush" Color="#04060B" />
+      <SolidColorBrush x:Key="CanvasCardBrush" Color="#DB121826" />
+
+      <BoxShadows x:Key="GlassCardShadow">0 16 36 -6 #66000000, 0 2 8 0 #33000000</BoxShadows>
+      <BoxShadows x:Key="FloatingSidebarShadow">0 18 42 -4 #73000000</BoxShadows>
+      <BoxShadows x:Key="FloatingHudShadow">0 14 36 0 #80000000</BoxShadows>
+      <BoxShadows x:Key="PopoverShadow">0 22 54 0 #99000000</BoxShadows>
     </ResourceDictionary>
   </ResourceDictionary.ThemeDictionaries>
 </ResourceDictionary>

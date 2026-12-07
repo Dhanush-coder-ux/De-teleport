@@ -68,10 +68,18 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
     private IReadOnlyList<MonitorDescriptor> _hostMonitors = Array.Empty<MonitorDescriptor>();
     private IReadOnlyList<MonitorDescriptor> _remoteMonitors = Array.Empty<MonitorDescriptor>();
     private string _activeRemoteMonitorId = string.Empty;
-    private PreferredResolution _preferredResolution = PreferredResolution.Fhd1080p;
-    private int _preferredFps = 60;
+    private PreferredResolution _preferredResolution = PreferredResolution.Hd720p;
+    private PreferredResolution _activeAbrResolution = PreferredResolution.Hd720p;
+    private int _preferredFps = 30;
+    private int _activeTargetFps = 30;
     private VideoQualityPreset _qualityPreset = VideoQualityPreset.Balanced;
     private bool _suppressCpuCaptureReadback = true;
+    private long _lastAcceptedCaptureTicks;
+    private double _remoteDecoderFps;
+    private double _remotePacketLossPercent;
+    private double _remoteJitterMs;
+    private long _remoteDecoderDropped;
+    private long _prevAbrDroppedTotal;
 
     private ulong _outgoingMouseSeq;
     private ulong _outgoingControlSeq;
@@ -96,6 +104,10 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
     private long _decoderDropped;
     private int _awaitingKeyFrame;
     private long _lastKeyFrameRequestTicks;
+    private bool _hasDecodedFirstFrame;
+    private int _consecutiveDecodeMisses;
+    private uint _lastViewerVideoRtpTimestamp;
+    private bool _hasViewerVideoRtpTimestamp;
 
     private double _latestRenderFps;
     private double _latestRenderMs;
@@ -261,7 +273,9 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         _signaling = signaling;
         _currentTargetMonitor = targetMonitor;
         _preferredResolution = preferredResolution;
+        _activeAbrResolution = preferredResolution;
         _preferredFps = (int)preferredFps;
+        _activeTargetFps = _preferredFps;
         _qualityPreset = qualityPreset;
         _suppressCpuCaptureReadback = suppressCpuCaptureReadback;
         _inputValidator = new RemoteInputSessionValidator(_sessionId);
@@ -359,7 +373,13 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
 
         _decoder = _codecFactory.CreateDecoder(VideoCodecKind.H264, preferHardwareAcceleration: true);
         _decodeQueue = Channel.CreateBounded<EncodedVideoPacket>(
-            new BoundedChannelOptions(64) { FullMode = BoundedChannelFullMode.DropWrite });
+            new BoundedChannelOptions(12) { FullMode = BoundedChannelFullMode.DropOldest },
+            dropped =>
+            {
+                Interlocked.Increment(ref _decoderDropped);
+                Volatile.Write(ref _awaitingKeyFrame, 1);
+                RequestRemoteKeyFrameAsync();
+            });
 
         _peerTransport.VideoPacketReceived += OnViewerVideoPacketReceived;
 
@@ -502,7 +522,9 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         try
         {
             _preferredResolution = preferredResolution;
+            _activeAbrResolution = preferredResolution;
             _preferredFps = (int)preferredFps;
+            _activeTargetFps = _preferredFps;
             _qualityPreset = qualityPreset;
             _abr = new AdaptiveBitrateController(preferredResolution, preferredFps, qualityPreset);
 
@@ -756,6 +778,98 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         }
     }
 
+    public async Task RequestStreamQualityAsync(
+        PreferredResolution resolution,
+        PreferredFrameRate frameRate,
+        VideoQualityPreset qualityPreset,
+        CancellationToken cancellationToken = default)
+    {
+        if (_disposed != 0)
+        {
+            return;
+        }
+
+        // Milestone scope: clamp selectable UI resolutions cleanly to 720p or 1080p
+        PreferredResolution clampedRes = resolution == PreferredResolution.Fhd1080p
+            ? PreferredResolution.Fhd1080p
+            : PreferredResolution.Hd720p;
+        PreferredFrameRate clampedFps = frameRate == PreferredFrameRate.Fps60
+            ? PreferredFrameRate.Fps60
+            : PreferredFrameRate.Fps30;
+
+        if (Role == WebRtcPeerRole.HostSender)
+        {
+            await UpdateStreamQualityAsync(clampedRes, clampedFps, qualityPreset, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        if (_peerTransport.IsControlChannelOpen)
+        {
+            string spec = $"{clampedRes}|{clampedFps}|{qualityPreset}";
+            await SendControlSignalAsync(RemoteInputMessageType.SelectStreamQuality, spec, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task ApplyAbrResolutionSwitchAsync(PreferredResolution targetRes, CancellationToken ct)
+    {
+        if (Role != WebRtcPeerRole.HostSender || _disposed != 0 || _currentTargetMonitor is null)
+        {
+            return;
+        }
+
+        await _captureGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_currentTargetMonitor is null || _disposed != 0 || _activeAbrResolution == targetRes)
+            {
+                return;
+            }
+
+            (int targetW, int targetH) = ResolveTargetDimensions(
+                _currentTargetMonitor.Width,
+                _currentTargetMonitor.Height,
+                targetRes);
+
+            _activeAbrResolution = targetRes;
+            if (_encoder is not null &&
+                (_encoder.Configuration.Width != targetW || _encoder.Configuration.Height != targetH))
+            {
+                await _encoderLock.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    if (_encoder is not null)
+                    {
+                        await _encoder.DisposeAsync().ConfigureAwait(false);
+                    }
+
+                    int bitrate = _abr?.CurrentBitrateKbps ?? 2400;
+                    _encoder = _codecFactory.CreateEncoder(new VideoEncoderConfig(
+                        VideoCodecKind.H264,
+                        targetW,
+                        targetH,
+                        _preferredFps,
+                        bitrate,
+                        PreferHardwareAcceleration: true));
+                    _currentWidth = targetW;
+                    _currentHeight = targetH;
+                    _encoder.RequestKeyFrame();
+                }
+                finally
+                {
+                    _encoderLock.Release();
+                }
+
+                _logger.LogInformation(
+                    "ABR switched stream resolution to {Resolution} ({Width}x{Height}) without restarting capture.",
+                    targetRes, targetW, targetH);
+            }
+        }
+        finally
+        {
+            _captureGate.Release();
+        }
+    }
+
     private ValueTask SendControlSignalAsync(RemoteInputMessageType type, string? text, CancellationToken ct)
     {
         ulong seq = NextControlSequence();
@@ -955,6 +1069,47 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
 
             case RemoteInputMessageType.RequestMonitorSync:
                 _ = Task.Run(() => RefreshHostMonitorsAsync(_cts.Token), _cts.Token);
+                break;
+
+            case RemoteInputMessageType.SelectStreamQuality:
+                if (!string.IsNullOrWhiteSpace(env.TextPayload))
+                {
+                    string[] parts = env.TextPayload.Split('|', StringSplitOptions.TrimEntries);
+                    if (parts.Length == 3 &&
+                        Enum.TryParse<PreferredResolution>(parts[0], true, out var reqRes) &&
+                        Enum.TryParse<PreferredFrameRate>(parts[1], true, out var reqFps) &&
+                        Enum.TryParse<VideoQualityPreset>(parts[2], true, out var reqPreset))
+                    {
+                        PreferredResolution safeRes = reqRes == PreferredResolution.Fhd1080p
+                            ? PreferredResolution.Fhd1080p
+                            : PreferredResolution.Hd720p;
+                        PreferredFrameRate safeFps = reqFps == PreferredFrameRate.Fps60
+                            ? PreferredFrameRate.Fps60
+                            : PreferredFrameRate.Fps30;
+                        _ = Task.Run(() => UpdateStreamQualityAsync(safeRes, safeFps, reqPreset, _cts.Token), _cts.Token);
+                    }
+                }
+                break;
+
+            case RemoteInputMessageType.ViewerTelemetry:
+                if (!string.IsNullOrWhiteSpace(env.TextPayload))
+                {
+                    string[] parts = env.TextPayload.Split('|');
+                    if (parts.Length >= 2 &&
+                        double.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double vDecFps) &&
+                        long.TryParse(parts[1], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out long vDecDrops))
+                    {
+                        Volatile.Write(ref _remoteDecoderFps, vDecFps);
+                        Interlocked.Exchange(ref _remoteDecoderDropped, vDecDrops);
+                        if (parts.Length >= 4 &&
+                            double.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double vLoss) &&
+                            double.TryParse(parts[3], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double vJit))
+                        {
+                            Volatile.Write(ref _remotePacketLossPercent, Math.Clamp(vLoss, 0.0, 100.0));
+                            Volatile.Write(ref _remoteJitterMs, Math.Clamp(vJit, 0.0, 5000.0));
+                        }
+                    }
+                }
                 break;
 
             case RemoteInputMessageType.MouseMove:
@@ -1280,6 +1435,20 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
 
             gpuSource.AttachGpuTextureConsumer((dev, tex, w, h, ticks) =>
             {
+                int targetFps = Volatile.Read(ref _activeTargetFps);
+                if (targetFps > 0 && targetFps < _preferredFps)
+                {
+                    long prev = Interlocked.Read(ref _lastAcceptedCaptureTicks);
+                    long now = Stopwatch.GetTimestamp();
+                    long minTicks = (Stopwatch.Frequency / targetFps) * 88 / 100;
+                    if (prev != 0 && (now - prev) < minTicks)
+                    {
+                        gpuSource.ReleaseGpuTexture(tex);
+                        return;
+                    }
+                    Interlocked.Exchange(ref _lastAcceptedCaptureTicks, now);
+                }
+
                 long seq = Interlocked.Increment(ref _frameSequenceId);
                 var workItem = new GpuFrameWorkItem(gpuSource, dev, tex, w, h, ticks, seq);
                 if (_gpuEncodeQueue is null || !_gpuEncodeQueue.Writer.TryWrite(workItem))
@@ -1371,6 +1540,19 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
             return;
         }
 
+        int targetFps = Volatile.Read(ref _activeTargetFps);
+        if (targetFps > 0 && targetFps < _preferredFps)
+        {
+            long prev = Interlocked.Read(ref _lastAcceptedCaptureTicks);
+            long now = Stopwatch.GetTimestamp();
+            long minTicks = (Stopwatch.Frequency / targetFps) * 88 / 100;
+            if (prev != 0 && (now - prev) < minTicks)
+            {
+                return;
+            }
+            Interlocked.Exchange(ref _lastAcceptedCaptureTicks, now);
+        }
+
         Interlocked.Increment(ref _frameSequenceId);
         int byteCount = frame.Stride * frame.Height;
         if (byteCount <= 0 || frame.PlaneData.Length < byteCount)
@@ -1397,6 +1579,19 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
 
         Interlocked.Increment(ref _frameSequenceId);
 
+        uint curRtp = unchecked((uint)packet.TimestampRtp);
+        if (_hasViewerVideoRtpTimestamp && !packet.IsKeyFrame)
+        {
+            uint rtpGap = unchecked(curRtp - _lastViewerVideoRtpTimestamp);
+            if (rtpGap > 18_000 && rtpGap < 900_000)
+            {
+                // Significant frame loss across WAN/TURN: request clean IDR recovery proactively
+                RequestRemoteKeyFrameAsync();
+            }
+        }
+        _lastViewerVideoRtpTimestamp = curRtp;
+        _hasViewerVideoRtpTimestamp = true;
+
         if (Volatile.Read(ref _awaitingKeyFrame) == 1)
         {
             if (packet.IsKeyFrame)
@@ -1421,7 +1616,7 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
 
     private void RequestRemoteKeyFrameAsync()
     {
-        if (Role != WebRtcPeerRole.ViewerReceiver || !_peerTransport.IsControlChannelOpen || _disposed != 0)
+        if (Role != WebRtcPeerRole.ViewerReceiver || _disposed != 0)
         {
             return;
         }
@@ -1434,6 +1629,14 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         }
 
         if (Interlocked.CompareExchange(ref _lastKeyFrameRequestTicks, now, prev) != prev)
+        {
+            return;
+        }
+
+        // Send RTCP PLI immediately over RTP/UDP even if reliable DataChannel is congested
+        _peerTransport.RequestKeyFrameOverRtcp();
+
+        if (!_peerTransport.IsControlChannelOpen)
         {
             return;
         }
@@ -1461,17 +1664,19 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         try
         {
             await _peerConnectedTcs.Task.WaitAsync(ct).ConfigureAwait(false);
+            Interlocked.Exchange(ref _encoderDropped, 0);
             _encoder?.RequestKeyFrame();
+            bool hasEncodedSteadyFrame = false;
 
             await foreach (GpuFrameWorkItem item in _gpuEncodeQueue.Reader.ReadAllAsync(ct).ConfigureAwait(false))
             {
                 try
                 {
                     long encodeStart = Stopwatch.GetTimestamp();
-                    double capToEncodeMs = item.Ticks > 0
+                    double capToEncodeMs = hasEncodedSteadyFrame && item.Ticks > 0
                         ? Stopwatch.GetElapsedTime(item.Ticks, encodeStart).TotalMilliseconds
                         : 0;
-                    if (capToEncodeMs is >= 0 and < 5000)
+                    if (hasEncodedSteadyFrame && capToEncodeMs is >= 0 and < 5000)
                     {
                         Volatile.Write(ref _rollingCaptureToEncodeMs,
                             UpdateEma(Volatile.Read(ref _rollingCaptureToEncodeMs), capToEncodeMs));
@@ -1495,10 +1700,14 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                     }
 
                     double encodeMs = Stopwatch.GetElapsedTime(encodeStart, Stopwatch.GetTimestamp()).TotalMilliseconds;
-                    Volatile.Write(ref _rollingEncodeMs, UpdateEma(Volatile.Read(ref _rollingEncodeMs), encodeMs));
+                    if (hasEncodedSteadyFrame)
+                    {
+                        Volatile.Write(ref _rollingEncodeMs, UpdateEma(Volatile.Read(ref _rollingEncodeMs), encodeMs));
+                    }
 
                     if (packet is not null && !packet.Payload.IsEmpty)
                     {
+                        hasEncodedSteadyFrame = true;
                         Interlocked.Increment(ref _encodedFramesWindow);
                         await _peerTransport.SendVideoPacketAsync(packet, ct).ConfigureAwait(false);
                     }
@@ -1621,6 +1830,8 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
 
             if (decoded is not null)
             {
+                _hasDecodedFirstFrame = true;
+                _consecutiveDecodeMisses = 0;
                 try
                 {
                     Interlocked.Increment(ref _decodedFramesWindow);
@@ -1634,6 +1845,12 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                     decoded.Dispose();
                 }
             }
+            else if (_hasDecodedFirstFrame && ++_consecutiveDecodeMisses >= 2)
+            {
+                _consecutiveDecodeMisses = 0;
+                Volatile.Write(ref _awaitingKeyFrame, 1);
+                RequestRemoteKeyFrameAsync();
+            }
         }
     }
 
@@ -1644,7 +1861,9 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         {
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
             {
-                WebRtcPeerStatistics stats = await _peerTransport.GetStatisticsAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    WebRtcPeerStatistics stats = await _peerTransport.GetStatisticsAsync(ct).ConfigureAwait(false);
 
                 long nowTicks = Stopwatch.GetTimestamp();
                 long prevTicks = Interlocked.Exchange(ref _lastStageStatsTicks, nowTicks);
@@ -1652,11 +1871,50 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
 
                 double encoderFps = Interlocked.Exchange(ref _encodedFramesWindow, 0) / elapsedSec;
                 double decoderFps = Interlocked.Exchange(ref _decodedFramesWindow, 0) / elapsedSec;
+                int queueDepth = Role == WebRtcPeerRole.HostSender
+                    ? (_gpuEncodeQueue?.Reader.Count ?? _encodeQueue?.Reader.Count ?? 0)
+                    : (_decodeQueue?.Reader.Count ?? 0);
+
+                if (Role == WebRtcPeerRole.ViewerReceiver && _peerTransport.IsControlChannelOpen)
+                {
+                    long vDrops = Interlocked.Read(ref _decoderDropped) + Interlocked.Read(ref _latestRenderDropped);
+                    string payload = string.Create(
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        $"{decoderFps:F1}|{vDrops}|{stats.PacketLossPercent:F2}|{stats.JitterMs:F2}");
+                    _ = SendControlSignalAsync(RemoteInputMessageType.ViewerTelemetry, payload, ct);
+                }
 
                 if (Role == WebRtcPeerRole.HostSender && _abr is not null && _encoder is not null)
                 {
-                    AdaptiveBitrateDecision decision = _abr.Evaluate(stats);
+                    long totalDrops = Interlocked.Read(ref _encoderDropped) + stats.FramesDropped + Interlocked.Read(ref _remoteDecoderDropped);
+                    long dropDelta = Math.Max(0, totalDrops - _prevAbrDroppedTotal);
+                    _prevAbrDroppedTotal = totalDrops;
+
+                    double effectiveLoss = Math.Max(stats.PacketLossPercent, Volatile.Read(ref _remotePacketLossPercent));
+                    double effectiveJitter = Math.Max(stats.JitterMs, Volatile.Read(ref _remoteJitterMs));
+                    WebRtcPeerStatistics abrStats = stats with
+                    {
+                        PacketLossPercent = effectiveLoss,
+                        JitterMs = effectiveJitter
+                    };
+
+                    AdaptiveBitrateDecision decision = _abr.Evaluate(new AbrTelemetryInput(
+                        abrStats,
+                        EncoderQueueDepth: queueDepth,
+                        DroppedFramesDelta: dropDelta,
+                        DecoderFps: Volatile.Read(ref _remoteDecoderFps),
+                        EncoderFps: encoderFps));
+
                     _encoder.UpdateBitrate(decision.TargetBitrateKbps);
+                    Volatile.Write(ref _activeTargetFps, decision.TargetFps);
+
+                    if (_preferredResolution == PreferredResolution.Fhd1080p &&
+                        decision.RecommendedResolution != _activeAbrResolution &&
+                        _currentTargetMonitor is not null)
+                    {
+                        PreferredResolution nextRes = decision.RecommendedResolution;
+                        _ = Task.Run(() => ApplyAbrResolutionSwitchAsync(nextRes, _cts.Token), _cts.Token);
+                    }
                 }
 
                 double captureFps = _captureSession?.Metrics.CurrentFps ?? 0;
@@ -1676,10 +1934,6 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                 double endToEndMs = Role == WebRtcPeerRole.HostSender
                     ? capToEncodeMs + encodeMs + networkTransitMs
                     : networkTransitMs + Volatile.Read(ref _rollingDecodeQueueWaitMs) + decodeMs + renderMs;
-
-                int queueDepth = Role == WebRtcPeerRole.HostSender
-                    ? (_gpuEncodeQueue?.Reader.Count ?? _encodeQueue?.Reader.Count ?? 0)
-                    : (_decodeQueue?.Reader.Count ?? 0);
 
                 string adapter = Role == WebRtcPeerRole.HostSender
                     ? (_encoder?.AdapterName ?? "H.264 Encoder")
@@ -1731,8 +1985,17 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                     ConnectionEstablishmentMs: stats.ConnectionEstablishmentMs,
                     IsTurnRelayActive: stats.IsTurnRelayActive);
 
-                LatestTelemetry = snapshot;
-                TelemetryUpdated?.Invoke(this, snapshot);
+                    LatestTelemetry = snapshot;
+                    TelemetryUpdated?.Invoke(this, snapshot);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "Transient telemetry tick error.");
+                }
             }
         }
         catch (OperationCanceledException)
@@ -1850,22 +2113,63 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         int dstStride = targetW * 4;
         int dstSize = dstStride * targetH;
         byte[] dst = ArrayPool<byte>.Shared.Rent(dstSize);
-        ReadOnlySpan<uint> srcPixels = MemoryMarshal.Cast<byte, uint>(src.PlaneData.Span);
-        Span<uint> dstPixels = MemoryMarshal.Cast<byte, uint>(dst.AsSpan(0, dstSize));
-        int srcStridePx = src.Stride / 4;
-        int dstStridePx = dstStride / 4;
+        ReadOnlySpan<byte> srcBytes = src.PlaneData.Span;
+        Span<byte> dstBytes = dst.AsSpan(0, dstSize);
+        int srcStride = src.Stride;
         int srcW = src.Width;
         int srcH = src.Height;
+        int maxSrcX = Math.Max(0, srcW - 1);
+        int maxSrcY = Math.Max(0, srcH - 1);
+        int denomX = Math.Max(1, targetW - 1);
+        int denomY = Math.Max(1, targetH - 1);
+
+        // Precompute X lookup indices & weights once per scale operation to keep 1080p->720p bilinear fast
+        int[] sx0Arr = new int[targetW];
+        int[] sx1Arr = new int[targetW];
+        int[] wx1Arr = new int[targetW];
+        for (int x = 0; x < targetW; x++)
+        {
+            long fxFp = ((long)x * ((long)maxSrcX << 16)) / denomX;
+            int sx0 = (int)(fxFp >> 16);
+            sx0Arr[x] = sx0;
+            sx1Arr[x] = Math.Min(sx0 + 1, maxSrcX);
+            wx1Arr[x] = (int)((fxFp & 0xFFFF) >> 8);
+        }
 
         for (int y = 0; y < targetH; y++)
         {
-            int sy = (int)((long)y * srcH / targetH);
-            ReadOnlySpan<uint> srcRow = srcPixels.Slice(sy * srcStridePx, srcW);
-            Span<uint> dstRow = dstPixels.Slice(y * dstStridePx, targetW);
+            long fyFp = ((long)y * ((long)maxSrcY << 16)) / denomY;
+            int sy0 = (int)(fyFp >> 16);
+            int sy1 = Math.Min(sy0 + 1, maxSrcY);
+            int wy1 = (int)((fyFp & 0xFFFF) >> 8);
+            int wy0 = 256 - wy1;
+
+            int row0Off = sy0 * srcStride;
+            int row1Off = sy1 * srcStride;
+            int dstRowOff = y * dstStride;
+
             for (int x = 0; x < targetW; x++)
             {
-                int sx = (int)((long)x * srcW / targetW);
-                dstRow[x] = srcRow[sx];
+                int sx0Off = sx0Arr[x] * 4;
+                int sx1Off = sx1Arr[x] * 4;
+                int wx1 = wx1Arr[x];
+                int wx0 = 256 - wx1;
+
+                int w00 = (wx0 * wy0) >> 8;
+                int w01 = (wx1 * wy0) >> 8;
+                int w10 = (wx0 * wy1) >> 8;
+                int w11 = (wx1 * wy1) >> 8;
+
+                int i00 = row0Off + sx0Off;
+                int i01 = row0Off + sx1Off;
+                int i10 = row1Off + sx0Off;
+                int i11 = row1Off + sx1Off;
+                int di = dstRowOff + (x * 4);
+
+                dstBytes[di] = (byte)((srcBytes[i00] * w00 + srcBytes[i01] * w01 + srcBytes[i10] * w10 + srcBytes[i11] * w11 + 128) >> 8);
+                dstBytes[di + 1] = (byte)((srcBytes[i00 + 1] * w00 + srcBytes[i01 + 1] * w01 + srcBytes[i10 + 1] * w10 + srcBytes[i11 + 1] * w11 + 128) >> 8);
+                dstBytes[di + 2] = (byte)((srcBytes[i00 + 2] * w00 + srcBytes[i01 + 2] * w01 + srcBytes[i10 + 2] * w10 + srcBytes[i11 + 2] * w11 + 128) >> 8);
+                dstBytes[di + 3] = 255;
             }
         }
 

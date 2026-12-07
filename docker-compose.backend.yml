@@ -1,0 +1,42 @@
+services:
+  backend:
+    image: dhanushkumar1511/d-teleport-backend:latest
+    container_name: remotex-backend
+    restart: unless-stopped
+    environment:
+      APP_NAME: ${APP_NAME:-De-Tele Signaling Backend}
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      HOST: 0.0.0.0
+      PORT: 8000
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-remotex}:${POSTGRES_PASSWORD:-remotex_dev_only_change_me}@postgres:5432/${POSTGRES_DB:-remotex}
+      DATABASE_SYNC_URL: postgresql+psycopg://${POSTGRES_USER:-remotex}:${POSTGRES_PASSWORD:-remotex_dev_only_change_me}@postgres:5432/${POSTGRES_DB:-remotex}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-remotex_redis_dev_change_me}@redis:6379/0
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-jwt-secret-replace-before-staging-or-production-32bytes}
+      JWT_ISSUER: ${JWT_ISSUER:-remotex-backend}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-remotex-clients}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      WS_ALLOWED_ORIGINS: ${WS_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,app://remotex}
+      STUN_SERVER_URLS: ${STUN_SERVER_URLS:-stun:127.0.0.1:3478,stun:stun.l.google.com:19302}
+      TURN_SERVER_URLS: ${TURN_SERVER_URLS:-turn:127.0.0.1:3478?transport=udp,turn:127.0.0.1:3478?transport=tcp}
+      TURNS_SERVER_URLS: ${TURNS_SERVER_URLS:-}
+      TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:-dev-only-turn-shared-secret-replace-before-prod-32b}
+      TURN_REALM: ${TURN_REALM:-remotex.local}
+      TURN_CREDENTIAL_TTL_SECONDS: ${TURN_CREDENTIAL_TTL_SECONDS:-600}
+      PUBSUB_CHANNEL_PREFIX: ${PUBSUB_CHANNEL_PREFIX:-remotex:signaling}
+      PUBSUB_QUEUE_MAXSIZE: ${PUBSUB_QUEUE_MAXSIZE:-512}
+    ports:
+      - "${BACKEND_BIND_HOST:-127.0.0.1}:${BACKEND_PORT:-8000}:8000"
+    networks:
+      - remotex_internal
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+networks:
+  remotex_internal:
+    name: remotex_internal
+    external: true

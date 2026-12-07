@@ -111,6 +111,7 @@ public interface IWebRtcPeerTransport : IAsyncDisposable
         WebRtcDataChannelKind channelKind,
         CancellationToken cancellationToken = default);
     Task<WebRtcPeerStatistics> GetStatisticsAsync(CancellationToken cancellationToken = default);
+    void RequestKeyFrameOverRtcp();
     long GetFileChannelBufferedAmount();
     Task WaitForFileChannelBelowWatermarkAsync(long maxBufferedBytes, CancellationToken cancellationToken = default);
 }

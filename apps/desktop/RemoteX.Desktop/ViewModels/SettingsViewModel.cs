@@ -32,12 +32,12 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [ObservableProperty]
     private string _selectedLanguage = "English (US)";
 
-    // Display
+    // Display (WAN-optimized default: 720p @ 30 FPS Balanced; UI restricted to 720p/1080p)
     [ObservableProperty]
-    private PreferredResolution _selectedResolution = PreferredResolution.Fhd1080p;
+    private PreferredResolution _selectedResolution = PreferredResolution.Hd720p;
 
     [ObservableProperty]
-    private PreferredFrameRate _selectedFrameRate = PreferredFrameRate.Fps60;
+    private PreferredFrameRate _selectedFrameRate = PreferredFrameRate.Fps30;
 
     [ObservableProperty]
     private VideoQualityPreset _selectedQualityPreset = VideoQualityPreset.Balanced;
@@ -60,7 +60,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     private SignalingConnectionMode _selectedSignalingMode = SignalingConnectionMode.LanDirect;
 
     [ObservableProperty]
-    private string _backendBaseUrl = "http://127.0.0.1:8000";
+    private string _backendBaseUrl = "http://157.180.41.252:8090";
 
     [ObservableProperty]
     private string _backendEmail = string.Empty;
@@ -121,8 +121,8 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
     public IReadOnlyList<AppThemePreference> ThemeOptions { get; } = Enum.GetValues<AppThemePreference>();
     public IReadOnlyList<string> LanguageOptions { get; } = ["English (US)"];
-    public IReadOnlyList<PreferredResolution> ResolutionOptions { get; } = Enum.GetValues<PreferredResolution>();
-    public IReadOnlyList<PreferredFrameRate> FrameRateOptions { get; } = Enum.GetValues<PreferredFrameRate>();
+    public IReadOnlyList<PreferredResolution> ResolutionOptions { get; } = [PreferredResolution.Hd720p, PreferredResolution.Fhd1080p];
+    public IReadOnlyList<PreferredFrameRate> FrameRateOptions { get; } = [PreferredFrameRate.Fps30, PreferredFrameRate.Fps60];
     public IReadOnlyList<VideoQualityPreset> QualityPresetOptions { get; } = Enum.GetValues<VideoQualityPreset>();
     public IReadOnlyList<int> PairingExpirationMinuteOptions { get; } = [1, 5, 10, 15, 30, 60];
     public IReadOnlyList<int> RequestExpirationSecondOptions { get; } = [15, 30, 45, 60, 90, 120];
@@ -169,8 +169,12 @@ public sealed partial class SettingsViewModel : ViewModelBase
         MinimizeToTray = settings.MinimizeToTray;
         SelectedTheme = settings.Theme;
         SelectedLanguage = "English (US)";
-        SelectedResolution = settings.PreferredResolution;
-        SelectedFrameRate = settings.PreferredFrameRate;
+        SelectedResolution = settings.PreferredResolution == PreferredResolution.Fhd1080p
+            ? PreferredResolution.Fhd1080p
+            : PreferredResolution.Hd720p;
+        SelectedFrameRate = settings.PreferredFrameRate == PreferredFrameRate.Fps60
+            ? PreferredFrameRate.Fps60
+            : PreferredFrameRate.Fps30;
         SelectedQualityPreset = settings.VideoQualityPreset;
         PairingCodeExpirationMinutes = settings.PairingCodeExpirationMinutes;
         RequestExpirationSeconds = settings.RequestExpirationSeconds;

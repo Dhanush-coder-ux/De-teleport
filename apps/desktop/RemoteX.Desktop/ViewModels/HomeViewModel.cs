@@ -29,7 +29,7 @@ public sealed partial class HomeViewModel : ViewModelBase
     private string _deviceIdText = "--- --- ---";
 
     [ObservableProperty]
-    private string _deviceAlias = "RemoteX Workstation";
+    private string _deviceAlias = "De-Tele Workstation";
 
     [ObservableProperty]
     private string _pairingCodeText = "---- ----";

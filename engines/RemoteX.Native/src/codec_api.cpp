@@ -71,12 +71,22 @@ namespace
             return false;
         }
 
-        wchar_t* name = nullptr;
-        UINT32 len = 0;
-        if (SUCCEEDED(activates[0]->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &name, &len)) && name)
+        int bestScore = -1;
+        for (UINT32 i = 0; i < count; ++i)
         {
-            outName = name;
-            ::CoTaskMemFree(name);
+            wchar_t* name = nullptr;
+            UINT32 len = 0;
+            if (SUCCEEDED(activates[i]->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &name, &len)) && name)
+            {
+                std::wstring candidateName(name);
+                ::CoTaskMemFree(name);
+                int score = hardware ? remotex::native::ScoreHardwareMftName(candidateName) : (i == 0 ? 10 : 1);
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    outName = std::move(candidateName);
+                }
+            }
         }
 
         for (UINT32 i = 0; i < count; ++i)

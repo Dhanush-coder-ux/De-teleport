@@ -1,353 +1,406 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:RemoteX.Desktop.ViewModels"
+             xmlns:controls="using:RemoteX.Desktop.Controls"
              xmlns:conv="using:RemoteX.Desktop.Converters"
              x:Class="RemoteX.Desktop.Views.SettingsView"
              x:DataType="vm:SettingsViewModel">
   <ScrollViewer HorizontalScrollBarVisibility="Disabled">
-    <StackPanel Margin="28,24,28,28" Spacing="20" MaxWidth="860">
+    <StackPanel Margin="26,22,28,32" Spacing="20" MaxWidth="860">
       <Grid ColumnDefinitions="*,Auto">
-        <StackPanel Spacing="4">
-          <TextBlock Classes="page-title" Text="Settings" />
-          <TextBlock Classes="muted" Text="Configure general, display, and security preferences. Changes persist locally." />
+        <StackPanel Spacing="3">
+          <TextBlock Classes="display-title" Text="Settings" />
+          <TextBlock Classes="muted" Text="System Preferences for De-Tele display, security, signaling, and sharing permissions." />
         </StackPanel>
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-          <Button Classes="secondary" Command="{Binding ResetDefaultsCommand}" Content="Reset Defaults" />
+          <Button Classes="glass" Command="{Binding ResetDefaultsCommand}" Content="Reset Defaults" />
           <Button Classes="primary" Command="{Binding SaveSettingsCommand}" Content="Save Changes" />
         </StackPanel>
       </Grid>
 
-      <!-- General -->
-      <Border Classes="card">
-        <StackPanel Spacing="16">
-          <TextBlock Classes="section-title" Text="General" />
-
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Launch RemoteX on system startup" />
-              <TextBlock Classes="muted" Text="Stores startup preference for desktop host integration." />
-            </StackPanel>
-            <ToggleSwitch Grid.Column="1" IsChecked="{Binding LaunchOnStartup}" OnContent="On" OffContent="Off" />
-          </Grid>
-
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
-
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Minimize to system tray when closed" />
-              <TextBlock Classes="muted" Text="Keep host ready for incoming assistance requests." />
-            </StackPanel>
-            <ToggleSwitch Grid.Column="1" IsChecked="{Binding MinimizeToTray}" OnContent="On" OffContent="Off" />
-          </Grid>
-
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
-
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Application Theme" />
-              <TextBlock Classes="muted" Text="Light theme is recommended and enabled by default." />
-            </StackPanel>
-            <ComboBox Grid.Column="1" Classes="field"
-                      ItemsSource="{Binding ThemeOptions}"
-                      SelectedItem="{Binding SelectedTheme}" />
-          </Grid>
-
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
-
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Language" />
-              <TextBlock Classes="muted" Text="Localization placeholder (additional languages planned)." />
-            </StackPanel>
-            <ComboBox Grid.Column="1" Classes="field"
-                      ItemsSource="{Binding LanguageOptions}"
-                      SelectedItem="{Binding SelectedLanguage}" />
-          </Grid>
-        </StackPanel>
-      </Border>
-
-      <!-- Display -->
-      <Border Classes="card">
-        <StackPanel Spacing="16">
-          <TextBlock Classes="section-title" Text="Display" />
-
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Preferred Streaming Resolution" />
-              <TextBlock Classes="muted" Text="1080p baseline; 1440p and 4K supported where hardware permits (Milestone 2–3)." />
-            </StackPanel>
-            <ComboBox Grid.Column="1" Classes="field"
-                      ItemsSource="{Binding ResolutionOptions}"
-                      SelectedItem="{Binding SelectedResolution}" />
-          </Grid>
-
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
-
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Preferred Frame Rate" />
-              <TextBlock Classes="muted" Text="Target 30 or 60 FPS for adaptive WebRTC encoding." />
-            </StackPanel>
-            <ComboBox Grid.Column="1" Classes="field"
-                      ItemsSource="{Binding FrameRateOptions}"
-                      SelectedItem="{Binding SelectedFrameRate}" />
-          </Grid>
-
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
-
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Video Quality Preset" />
-              <TextBlock Classes="muted" Text="Balances image sharpness against bandwidth usage." />
-            </StackPanel>
-            <ComboBox Grid.Column="1" Classes="field"
-                      ItemsSource="{Binding QualityPresetOptions}"
-                      SelectedItem="{Binding SelectedQualityPreset}" />
-          </Grid>
-        </StackPanel>
-      </Border>
-
-      <!-- Security -->
-      <Border Classes="card">
-        <StackPanel Spacing="16">
-          <TextBlock Classes="section-title" Text="Security" />
-
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Temporary Access Code Expiration (minutes)" />
-              <TextBlock Classes="muted" Text="Single-use pairing codes automatically expire after this duration." />
-            </StackPanel>
-            <ComboBox Grid.Column="1" Classes="field"
-                      ItemsSource="{Binding PairingExpirationMinuteOptions}"
-                      SelectedItem="{Binding PairingCodeExpirationMinutes}" />
-          </Grid>
-
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
-
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Incoming Request Timeout (seconds)" />
-              <TextBlock Classes="muted" Text="Unanswered connection requests automatically expire and reject." />
-            </StackPanel>
-            <ComboBox Grid.Column="1" Classes="field"
-                      ItemsSource="{Binding RequestExpirationSecondOptions}"
-                      SelectedItem="{Binding RequestExpirationSeconds}" />
-          </Grid>
-
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
-
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Require Explicit Host Approval" />
-              <TextBlock Classes="muted" Text="Mandatory in Milestone 1. Unattended access is intentionally disabled." />
-            </StackPanel>
-            <ToggleSwitch Grid.Column="1" IsChecked="{Binding RequireExplicitApproval, Mode=OneWay}" IsEnabled="False" OnContent="Enforced" OffContent="Off" />
-          </Grid>
-
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
-
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Trusted-Device Management" />
-              <TextBlock Classes="muted" Text="Placeholder — authenticated trusted-device keys arrive after backend milestone." />
-            </StackPanel>
-            <Border Grid.Column="1" Classes="badge" Background="{DynamicResource SurfaceSecondaryBrush}" VerticalAlignment="Center">
-              <TextBlock FontSize="12" Text="Planned (M6)" />
-            </Border>
-          </Grid>
-
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
-
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Save Session History Locally" />
-              <TextBlock Classes="muted" Text="Record completed remote sessions in Recent Sessions." />
-            </StackPanel>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10">
-              <ToggleSwitch IsChecked="{Binding SaveSessionHistory}" OnContent="On" OffContent="Off" />
-              <Button Classes="secondary" Command="{Binding ClearSessionHistoryCommand}" Content="Clear History" />
-            </StackPanel>
-          </Grid>
-        </StackPanel>
-      </Border>
-
-      <!-- Network & WebRTC (STUN / TURN / LAN / Centralized Backend) -->
-      <Border Classes="card">
-        <StackPanel Spacing="16">
-          <TextBlock Classes="section-title" Text="Network &amp; WebRTC (STUN / TURN / Signaling)" />
-
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Default Connection Mode" />
-              <TextBlock Classes="muted" Text="LAN Direct keeps direct peer TLS; Centralized Backend uses FastAPI signaling." />
-            </StackPanel>
-            <ComboBox Grid.Column="1" Classes="field" MinWidth="200"
-                      ItemsSource="{Binding SignalingModeOptions}"
-                      SelectedItem="{Binding SelectedSignalingMode}" />
-          </Grid>
-
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
-
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Centralized Signaling Backend URL (M6)" />
-              <TextBlock Classes="muted" Text="FastAPI signaling endpoint (HTTPS/WSS recommended outside local dev)." />
-            </StackPanel>
-            <TextBox Grid.Column="1" Classes="field" Width="280" Text="{Binding BackendBaseUrl}" />
-          </Grid>
-
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
-
-          <StackPanel Spacing="10">
-            <Grid ColumnDefinitions="*,Auto">
+      <!-- Group 1: General -->
+      <StackPanel Spacing="8">
+        <TextBlock Classes="group-header" Text="GENERAL" Margin="8,0,0,0" />
+        <controls:GlassSurface CornerRadius="18" SurfacePadding="18,6">
+          <StackPanel>
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
               <StackPanel Spacing="2">
-                <TextBlock FontWeight="Medium" Text="Backend Account &amp; Device Signaling" />
-                <TextBlock Classes="muted" Text="{Binding BackendAccountStatus}" />
-                <TextBlock FontSize="11.5" Classes="muted" Text="{Binding BackendDeviceStatus, StringFormat={}Device: {0}}" />
+                <TextBlock FontWeight="Medium" Text="Launch De-Tele on system startup" />
+                <TextBlock Classes="muted" Text="Stores startup preference for desktop host integration." />
               </StackPanel>
-              <Border Grid.Column="1" Classes="badge" Background="{DynamicResource SurfaceSecondaryBrush}" VerticalAlignment="Center">
-                <TextBlock FontSize="12" Text="{Binding BackendSignalingStateText, StringFormat={}WS: {0}}" />
-              </Border>
+              <ToggleButton Grid.Column="1" Classes="glass-toggle" IsChecked="{Binding LaunchOnStartup}" />
             </Grid>
 
-            <Grid ColumnDefinitions="*,12,*">
-              <TextBox Grid.Column="0" Classes="field" PlaceholderText="Account email" Text="{Binding BackendEmail}" />
-              <TextBox Grid.Column="2" Classes="field" PlaceholderText="Password (min 12 chars for register)" PasswordChar="•" Text="{Binding BackendPassword}" />
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Minimize to system tray when closed" />
+                <TextBlock Classes="muted" Text="Keep host ready for incoming assistance requests." />
+              </StackPanel>
+              <ToggleButton Grid.Column="1" Classes="glass-toggle" IsChecked="{Binding MinimizeToTray}" />
             </Grid>
 
-            <StackPanel Orientation="Horizontal" Spacing="8">
-              <Button Classes="primary" IsEnabled="{Binding IsBackendBusy, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
-                      Command="{Binding SignInBackendCommand}" Content="Sign In" />
-              <Button Classes="secondary" IsEnabled="{Binding IsBackendBusy, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
-                      Command="{Binding RegisterBackendCommand}" Content="Register Account" />
-              <Button Classes="secondary" IsEnabled="{Binding IsBackendAuthenticated}"
-                      Command="{Binding ConnectBackendSignalingCommand}" Content="Register Device &amp; Connect WS" />
-              <Button Classes="subtle" IsVisible="{Binding IsBackendAuthenticated}"
-                      Command="{Binding SignOutBackendCommand}" Content="Sign Out" />
-            </StackPanel>
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Application Theme" />
+                <TextBlock Classes="muted" Text="Switch between translucent Light and Dark macOS appearances." />
+              </StackPanel>
+              <ComboBox Grid.Column="1" Classes="glass-dropdown"
+                        ItemsSource="{Binding ThemeOptions}"
+                        SelectedItem="{Binding SelectedTheme}">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding Converter={x:Static conv:EnumDisplayConverter.Instance}}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </Grid>
+
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Language" />
+                <TextBlock Classes="muted" Text="Display localization preference." />
+              </StackPanel>
+              <ComboBox Grid.Column="1" Classes="glass-dropdown"
+                        ItemsSource="{Binding LanguageOptions}"
+                        SelectedItem="{Binding SelectedLanguage}" />
+            </Grid>
           </StackPanel>
+        </controls:GlassSurface>
+      </StackPanel>
 
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+      <!-- Group 2: Display -->
+      <StackPanel Spacing="8">
+        <TextBlock Classes="group-header" Text="DISPLAY &amp; STREAMING" Margin="8,0,0,0" />
+        <controls:GlassSurface CornerRadius="18" SurfacePadding="18,6">
+          <StackPanel>
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Preferred Streaming Resolution" />
+                <TextBlock Classes="muted" Text="720p HD default for stable WAN delivery; switch to 1080p Full HD when bandwidth permits." />
+              </StackPanel>
+              <ComboBox Grid.Column="1" Classes="glass-dropdown"
+                        ItemsSource="{Binding ResolutionOptions}"
+                        SelectedItem="{Binding SelectedResolution}">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding Converter={x:Static conv:EnumDisplayConverter.Instance}}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </Grid>
 
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="LAN Direct Signaling Port (TLS)" />
-              <TextBlock Classes="muted" Text="TCP port for direct peer-to-peer LAN session negotiation." />
-            </StackPanel>
-            <TextBox Grid.Column="1" Classes="field" Width="130" Text="{Binding LanSignalingPort}" />
-          </Grid>
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
 
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Preferred Frame Rate" />
+                <TextBlock Classes="muted" Text="Target 30 FPS (default WAN) or 60 FPS for adaptive WebRTC encoding." />
+              </StackPanel>
+              <ComboBox Grid.Column="1" Classes="glass-dropdown"
+                        ItemsSource="{Binding FrameRateOptions}"
+                        SelectedItem="{Binding SelectedFrameRate}">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding Converter={x:Static conv:EnumDisplayConverter.Instance}}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </Grid>
 
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="ICE &amp; TURN Relay Strategy (M7)" />
-              <TextBlock Classes="muted" Text="Direct-first with automatic TURN fallback across symmetric/strict NATs." />
-            </StackPanel>
-            <ComboBox Grid.Column="1" Classes="field" MinWidth="220"
-                      ItemsSource="{Binding IceFallbackStrategyOptions}"
-                      SelectedItem="{Binding SelectedIceFallbackStrategy}" />
-          </Grid>
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
 
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Enable Dynamic TURN Relay Fallback" />
-              <TextBlock Classes="muted" Text="Requests temporary HMAC-SHA1 TURN credentials from backend before WebRTC ICE." />
-            </StackPanel>
-            <ToggleSwitch Grid.Column="1" IsChecked="{Binding EnableTurnFallback}" OnContent="Enabled" OffContent="Off" />
-          </Grid>
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Video Quality Preset" />
+                <TextBlock Classes="muted" Text="Balances visual sharpness against available network bandwidth." />
+              </StackPanel>
+              <ComboBox Grid.Column="1" Classes="glass-dropdown"
+                        ItemsSource="{Binding QualityPresetOptions}"
+                        SelectedItem="{Binding SelectedQualityPreset}">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding Converter={x:Static conv:EnumDisplayConverter.Instance}}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </Grid>
+          </StackPanel>
+        </controls:GlassSurface>
+      </StackPanel>
 
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Prefer TLS TURN (turns:)" />
-              <TextBlock Classes="muted" Text="Includes TLS-encrypted TURN relay URLs when provided by backend." />
-            </StackPanel>
-            <ToggleSwitch Grid.Column="1" IsChecked="{Binding PreferTurnTls}" OnContent="Enabled" OffContent="Off" />
-          </Grid>
+      <!-- Group 3: Security -->
+      <StackPanel Spacing="8">
+        <TextBlock Classes="group-header" Text="SECURITY &amp; PRIVACY" Margin="8,0,0,0" />
+        <controls:GlassSurface CornerRadius="18" SurfacePadding="18,6">
+          <StackPanel>
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Temporary Access Code Expiration (minutes)" />
+                <TextBlock Classes="muted" Text="Single-use pairing codes expire automatically after this duration." />
+              </StackPanel>
+              <ComboBox Grid.Column="1" Classes="glass-dropdown"
+                        ItemsSource="{Binding PairingExpirationMinuteOptions}"
+                        SelectedItem="{Binding PairingCodeExpirationMinutes}" />
+            </Grid>
 
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
 
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="STUN Server URL" />
-              <TextBlock Classes="muted" Text="Used for NAT public address discovery (ICE server-reflexive candidates)." />
-            </StackPanel>
-            <TextBox Grid.Column="1" Classes="field" Width="280" Text="{Binding StunServerUrl}" />
-          </Grid>
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Incoming Request Timeout (seconds)" />
+                <TextBlock Classes="muted" Text="Unanswered connection requests automatically expire and decline." />
+              </StackPanel>
+              <ComboBox Grid.Column="1" Classes="glass-dropdown"
+                        ItemsSource="{Binding RequestExpirationSecondOptions}"
+                        SelectedItem="{Binding RequestExpirationSeconds}" />
+            </Grid>
 
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
 
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="TURN Relay URL (coturn)" />
-              <TextBlock Classes="muted" Text="Optional relay fallback (e.g. turn:relay.example.com:3478) across strict NATs." />
-            </StackPanel>
-            <TextBox Grid.Column="1" Classes="field" Width="280" PlaceholderText="turn:host:3478" Text="{Binding TurnServerUrl}" />
-          </Grid>
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Require Explicit Host Approval" />
+                <TextBlock Classes="muted" Text="Mandatory protection. Unattended access is intentionally disabled." />
+              </StackPanel>
+              <ToggleButton Grid.Column="1" Classes="glass-toggle" IsChecked="{Binding RequireExplicitApproval, Mode=OneWay}" IsEnabled="False" />
+            </Grid>
 
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
 
-          <Grid ColumnDefinitions="*,12,*">
-            <StackPanel Grid.Column="0" Spacing="4">
-              <TextBlock Classes="label" Text="TURN Username" />
-              <TextBox Classes="field" Text="{Binding TurnUsername}" />
-            </StackPanel>
-            <StackPanel Grid.Column="2" Spacing="4">
-              <TextBlock Classes="label" Text="TURN Credential" />
-              <TextBox Classes="field" PasswordChar="•" Text="{Binding TurnCredential}" />
-            </StackPanel>
-          </Grid>
-        </StackPanel>
-      </Border>
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Trusted-Device Management" />
+                <TextBlock Classes="muted" Text="Authenticated per-device tokens are managed via Backend Account Signaling." />
+              </StackPanel>
+              <controls:ConnectionBadge Grid.Column="1"
+                                        BadgeBackground="{DynamicResource AccentSoftBrush}"
+                                        IndicatorBrush="{DynamicResource AccentPrimaryBrush}">
+                <TextBlock FontSize="11.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource AccentPrimaryBrush}" Text="Token Auth" />
+              </controls:ConnectionBadge>
+            </Grid>
 
-      <!-- Session Sharing & Clipboard Policy (Milestone 5) -->
-      <Border Classes="card">
-        <StackPanel Spacing="16">
-          <TextBlock Classes="section-title" Text="Session Sharing Policies (Off by Default)" />
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
 
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Permit Clipboard Sync Requests" />
-              <TextBlock Classes="muted" Text="Off by default. Requires explicit per-session Host authorization even when enabled." />
-            </StackPanel>
-            <ToggleSwitch Grid.Column="1" IsChecked="{Binding AllowClipboardSync}" OnContent="Allowed" OffContent="Blocked" />
-          </Grid>
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Save Session History Locally" />
+                <TextBlock Classes="muted" Text="Record completed sessions in Recent Sessions." />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10">
+                <ToggleButton Classes="glass-toggle" IsChecked="{Binding SaveSessionHistory}" />
+                <Button Classes="glass" Command="{Binding ClearSessionHistoryCommand}" Content="Clear History" />
+              </StackPanel>
+            </Grid>
+          </StackPanel>
+        </controls:GlassSurface>
+      </StackPanel>
 
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+      <!-- Group 4: Network & WebRTC -->
+      <StackPanel Spacing="8">
+        <TextBlock Classes="group-header" Text="NETWORK &amp; WEBRTC SIGNALING" Margin="8,0,0,0" />
+        <controls:GlassSurface CornerRadius="18" SurfacePadding="18,6">
+          <StackPanel>
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Default Connection Mode" />
+                <TextBlock Classes="muted" Text="LAN Direct uses local TLS; Centralized Backend enables WAN discovery and TURN relay." />
+              </StackPanel>
+              <ComboBox Grid.Column="1" Classes="glass-dropdown" MinWidth="210"
+                        ItemsSource="{Binding SignalingModeOptions}"
+                        SelectedItem="{Binding SelectedSignalingMode}">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding Converter={x:Static conv:EnumDisplayConverter.Instance}}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </Grid>
 
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Maximum Clipboard Text Size (KB)" />
-              <TextBlock Classes="muted" Text="Bounds UTF-8 clipboard payload per sync event (16 KB – 2048 KB)." />
-            </StackPanel>
-            <ComboBox Grid.Column="1" Classes="field"
-                      ItemsSource="{Binding ClipboardMaxKbOptions}"
-                      SelectedItem="{Binding MaxClipboardTextKb}" />
-          </Grid>
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
 
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Centralized Signaling Backend URL" />
+                <TextBlock Classes="muted" Text="FastAPI signaling server endpoint for authentication and session coordination." />
+              </StackPanel>
+              <TextBox Grid.Column="1" Classes="glass-input" Width="280" Text="{Binding BackendBaseUrl}" />
+            </Grid>
 
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Maximum File Transfer Size (MB)" />
-              <TextBlock Classes="muted" Text="Rejects incoming or outgoing files larger than this limit (1 MB – 4096 MB)." />
-            </StackPanel>
-            <ComboBox Grid.Column="1" Classes="field"
-                      ItemsSource="{Binding FileTransferMaxMbOptions}"
-                      SelectedItem="{Binding MaxFileTransferSizeMb}" />
-          </Grid>
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
 
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+            <Border Classes="glass-well" Margin="0,12" CornerRadius="14" Padding="14">
+              <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Spacing="2">
+                    <TextBlock FontWeight="Medium" Text="Backend Account &amp; Device Signaling" />
+                    <TextBlock Classes="muted" Text="{Binding BackendAccountStatus}" />
+                    <TextBlock FontSize="11.5" Classes="muted" Text="{Binding BackendDeviceStatus, StringFormat={}Device: {0}}" />
+                  </StackPanel>
+                  <Border Grid.Column="1" Classes="badge" Background="{DynamicResource SurfaceSecondaryBrush}" VerticalAlignment="Center">
+                    <TextBlock FontSize="12" FontWeight="Medium" Text="{Binding BackendSignalingStateText, StringFormat={}WS: {0}}" />
+                  </Border>
+                </Grid>
 
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock FontWeight="Medium" Text="Permit Remote System Audio Requests" />
-              <TextBlock Classes="muted" Text="Off by default. Always requires explicit per-session host approval." />
-            </StackPanel>
-            <ToggleSwitch Grid.Column="1" IsChecked="{Binding AllowRemoteAudioSharing}" OnContent="Allowed" OffContent="Blocked" />
-          </Grid>
-        </StackPanel>
-      </Border>
+                <Grid ColumnDefinitions="*,12,*">
+                  <TextBox Grid.Column="0" Classes="glass-input" PlaceholderText="Account email" Text="{Binding BackendEmail}" />
+                  <TextBox Grid.Column="2" Classes="glass-input" PlaceholderText="Password (min 12 chars to register)" PasswordChar="•" Text="{Binding BackendPassword}" />
+                </Grid>
+
+                <WrapPanel Orientation="Horizontal">
+                  <Button Classes="primary" Margin="0,0,8,4"
+                          IsEnabled="{Binding IsBackendBusy, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
+                          Command="{Binding SignInBackendCommand}" Content="Sign In" />
+                  <Button Classes="glass" Margin="0,0,8,4"
+                          IsEnabled="{Binding IsBackendBusy, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
+                          Command="{Binding RegisterBackendCommand}" Content="Register Account" />
+                  <Button Classes="glass" Margin="0,0,8,4"
+                          IsEnabled="{Binding IsBackendAuthenticated}"
+                          Command="{Binding ConnectBackendSignalingCommand}" Content="Register Device &amp; Connect WS" />
+                  <Button Classes="subtle" Margin="0,0,0,4"
+                          IsVisible="{Binding IsBackendAuthenticated}"
+                          Command="{Binding SignOutBackendCommand}" Content="Sign Out" />
+                </WrapPanel>
+              </StackPanel>
+            </Border>
+
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="LAN Direct Signaling Port (TLS)" />
+                <TextBlock Classes="muted" Text="TCP port for direct peer-to-peer LAN session negotiation." />
+              </StackPanel>
+              <TextBox Grid.Column="1" Classes="glass-input" Width="130" Text="{Binding LanSignalingPort}" />
+            </Grid>
+
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="ICE &amp; TURN Relay Strategy" />
+                <TextBlock Classes="muted" Text="Direct P2P first with automatic TURN relay fallback across strict NATs." />
+              </StackPanel>
+              <ComboBox Grid.Column="1" Classes="glass-dropdown" MinWidth="220"
+                        ItemsSource="{Binding IceFallbackStrategyOptions}"
+                        SelectedItem="{Binding SelectedIceFallbackStrategy}">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding Converter={x:Static conv:EnumDisplayConverter.Instance}}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </Grid>
+
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Enable Dynamic TURN Relay Fallback" />
+                <TextBlock Classes="muted" Text="Requests temporary HMAC-SHA1 TURN credentials from backend before ICE." />
+              </StackPanel>
+              <ToggleButton Grid.Column="1" Classes="glass-toggle" IsChecked="{Binding EnableTurnFallback}" />
+            </Grid>
+
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Prefer TLS TURN (turns:)" />
+                <TextBlock Classes="muted" Text="Prioritizes TLS-wrapped TURN URLs when advertised by backend." />
+              </StackPanel>
+              <ToggleButton Grid.Column="1" Classes="glass-toggle" IsChecked="{Binding PreferTurnTls}" />
+            </Grid>
+
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="STUN Server URL" />
+                <TextBlock Classes="muted" Text="Fallback STUN endpoint for public NAT discovery." />
+              </StackPanel>
+              <TextBox Grid.Column="1" Classes="glass-input" Width="280" Text="{Binding StunServerUrl}" />
+            </Grid>
+
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Custom TURN Relay URL" />
+                <TextBlock Classes="muted" Text="Optional static coturn override (e.g. turn:host:3478)." />
+              </StackPanel>
+              <TextBox Grid.Column="1" Classes="glass-input" Width="280" PlaceholderText="turn:host:3478" Text="{Binding TurnServerUrl}" />
+            </Grid>
+
+            <Grid ColumnDefinitions="*,12,*" Margin="0,4,0,12">
+              <StackPanel Grid.Column="0" Spacing="4">
+                <TextBlock Classes="label" Text="TURN Username" />
+                <TextBox Classes="glass-input" Text="{Binding TurnUsername}" />
+              </StackPanel>
+              <StackPanel Grid.Column="2" Spacing="4">
+                <TextBlock Classes="label" Text="TURN Credential" />
+                <TextBox Classes="glass-input" PasswordChar="•" Text="{Binding TurnCredential}" />
+              </StackPanel>
+            </Grid>
+          </StackPanel>
+        </controls:GlassSurface>
+      </StackPanel>
+
+      <!-- Group 5: Session Sharing Policies -->
+      <StackPanel Spacing="8">
+        <TextBlock Classes="group-header" Text="SESSION SHARING POLICIES (OFF BY DEFAULT)" Margin="8,0,0,0" />
+        <controls:GlassSurface CornerRadius="18" SurfacePadding="18,6">
+          <StackPanel>
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Permit Clipboard Sync Requests" />
+                <TextBlock Classes="muted" Text="Off by default. Requires explicit per-session host approval." />
+              </StackPanel>
+              <ToggleButton Grid.Column="1" Classes="glass-toggle" IsChecked="{Binding AllowClipboardSync}" />
+            </Grid>
+
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Maximum Clipboard Text Size (KB)" />
+                <TextBlock Classes="muted" Text="Bounds UTF-8 clipboard payload per sync event (16 KB – 2048 KB)." />
+              </StackPanel>
+              <ComboBox Grid.Column="1" Classes="glass-dropdown"
+                        ItemsSource="{Binding ClipboardMaxKbOptions}"
+                        SelectedItem="{Binding MaxClipboardTextKb}" />
+            </Grid>
+
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Maximum File Transfer Size (MB)" />
+                <TextBlock Classes="muted" Text="Rejects transfers exceeding this limit (1 MB – 4096 MB)." />
+              </StackPanel>
+              <ComboBox Grid.Column="1" Classes="glass-dropdown"
+                        ItemsSource="{Binding FileTransferMaxMbOptions}"
+                        SelectedItem="{Binding MaxFileTransferSizeMb}" />
+            </Grid>
+
+            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
+
+            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+              <StackPanel Spacing="2">
+                <TextBlock FontWeight="Medium" Text="Permit Remote System Audio Requests" />
+                <TextBlock Classes="muted" Text="Off by default. Always requires explicit per-session host approval." />
+              </StackPanel>
+              <ToggleButton Grid.Column="1" Classes="glass-toggle" IsChecked="{Binding AllowRemoteAudioSharing}" />
+            </Grid>
+          </StackPanel>
+        </controls:GlassSurface>
+      </StackPanel>
     </StackPanel>
   </ScrollViewer>
 </UserControl>

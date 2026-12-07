@@ -98,15 +98,14 @@ namespace
             }
 
             const DWORD nv12Size = static_cast<DWORD>(_width * _height * 3 / 2);
-            ComPtr<IMFMediaBuffer> buffer;
-            HRESULT hr = ::MFCreateMemoryBuffer(nv12Size, &buffer);
-            if (FAILED(hr))
+            ComPtr<IMFMediaBuffer> buffer = AcquireReusableCpuNv12BufferLocked(nv12Size);
+            if (!buffer)
             {
-                return remotex::native::MapHresultToStatus(hr);
+                return REMOTEX_ERR_INTERNAL;
             }
 
             BYTE* raw = nullptr;
-            hr = buffer->Lock(&raw, nullptr, nullptr);
+            HRESULT hr = buffer->Lock(&raw, nullptr, nullptr);
             if (FAILED(hr) || !raw)
             {
                 return remotex::native::MapHresultToStatus(hr);
@@ -121,18 +120,24 @@ namespace
             buffer->Unlock();
             buffer->SetCurrentLength(nv12Size);
 
-            ComPtr<IMFSample> sample;
-            hr = ::MFCreateSample(&sample);
-            if (FAILED(hr))
+            if (!_reusableCpuSample)
             {
-                return remotex::native::MapHresultToStatus(hr);
+                hr = ::MFCreateSample(&_reusableCpuSample);
+                if (FAILED(hr) || !_reusableCpuSample)
+                {
+                    return remotex::native::MapHresultToStatus(hr);
+                }
+            }
+            else
+            {
+                _reusableCpuSample->RemoveAllBuffers();
             }
 
-            sample->AddBuffer(buffer.Get());
-            sample->SetSampleTime(timestampHns);
-            sample->SetSampleDuration(10'000'000LL / _fps);
+            _reusableCpuSample->AddBuffer(buffer.Get());
+            _reusableCpuSample->SetSampleTime(timestampHns);
+            _reusableCpuSample->SetSampleDuration(10'000'000LL / _fps);
 
-            return SubmitAndDrainLocked(sample.Get(), false);
+            return SubmitAndDrainLocked(_reusableCpuSample.Get(), false);
         }
 
         int32_t EncodeGpuD3D11(
@@ -189,104 +194,93 @@ namespace
                 return REMOTEX_ERR_INTERNAL;
             }
 
-            D3D11_TEXTURE2D_DESC stDesc{};
-            stDesc.Width = srcDesc.Width;
-            stDesc.Height = srcDesc.Height;
-            stDesc.MipLevels = 1;
-            stDesc.ArraySize = 1;
-            stDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            stDesc.SampleDesc.Count = 1;
-            stDesc.Usage = D3D11_USAGE_STAGING;
-            stDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-
-            ComPtr<ID3D11Texture2D> staging;
-            HRESULT hr = srcDevice->CreateTexture2D(&stDesc, nullptr, &staging);
-            if (FAILED(hr) || !staging)
+            if (!_fallbackStaging || _fallbackStagingDev != srcDevice ||
+                _fallbackStagingW != srcDesc.Width || _fallbackStagingH != srcDesc.Height)
             {
-                return remotex::native::MapHresultToStatus(hr);
+                _fallbackStaging.Reset();
+                D3D11_TEXTURE2D_DESC stDesc{};
+                stDesc.Width = srcDesc.Width;
+                stDesc.Height = srcDesc.Height;
+                stDesc.MipLevels = 1;
+                stDesc.ArraySize = 1;
+                stDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                stDesc.SampleDesc.Count = 1;
+                stDesc.Usage = D3D11_USAGE_STAGING;
+                stDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+
+                HRESULT stHr = srcDevice->CreateTexture2D(&stDesc, nullptr, &_fallbackStaging);
+                if (FAILED(stHr) || !_fallbackStaging)
+                {
+                    return remotex::native::MapHresultToStatus(stHr);
+                }
+                _fallbackStagingDev = srcDevice;
+                _fallbackStagingW = srcDesc.Width;
+                _fallbackStagingH = srcDesc.Height;
             }
 
             D3D11_BOX box{ 0, 0, 0, srcDesc.Width, srcDesc.Height, 1 };
-            srcCtx->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, srcTexture, 0, &box);
+            srcCtx->CopySubresourceRegion(_fallbackStaging.Get(), 0, 0, 0, 0, srcTexture, 0, &box);
 
             D3D11_MAPPED_SUBRESOURCE mapped{};
-            hr = srcCtx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+            HRESULT hr = srcCtx->Map(_fallbackStaging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
             if (FAILED(hr) || !mapped.pData)
             {
                 return remotex::native::MapHresultToStatus(hr);
             }
 
             const DWORD nv12Size = static_cast<DWORD>(_width * _height * 3 / 2);
-            ComPtr<IMFMediaBuffer> buffer;
-            hr = ::MFCreateMemoryBuffer(nv12Size, &buffer);
-            if (FAILED(hr))
+            ComPtr<IMFMediaBuffer> buffer = AcquireReusableCpuNv12BufferLocked(nv12Size);
+            if (!buffer)
             {
-                srcCtx->Unmap(staging.Get(), 0);
-                return remotex::native::MapHresultToStatus(hr);
+                srcCtx->Unmap(_fallbackStaging.Get(), 0);
+                return REMOTEX_ERR_INTERNAL;
             }
 
             BYTE* raw = nullptr;
             buffer->Lock(&raw, nullptr, nullptr);
             uint8_t* dstY = raw;
             uint8_t* dstUv = raw + (static_cast<size_t>(_width) * _height);
-            if (static_cast<int32_t>(srcDesc.Width) == _width && static_cast<int32_t>(srcDesc.Height) == _height)
+            remotex::native::ConvertBgraToNv12DownscaledBilinearCpu(
+                static_cast<const uint8_t*>(mapped.pData),
+                static_cast<int32_t>(srcDesc.Width),
+                static_cast<int32_t>(srcDesc.Height),
+                static_cast<int32_t>(mapped.RowPitch),
+                dstY,
+                _width,
+                _height,
+                _width,
+                dstUv,
+                _width);
+            buffer->Unlock();
+            buffer->SetCurrentLength(nv12Size);
+            srcCtx->Unmap(_fallbackStaging.Get(), 0);
+
+            if (!_reusableCpuSample)
             {
-                remotex::native::ConvertBgraToNv12Cpu(
-                    static_cast<const uint8_t*>(mapped.pData),
-                    _width,
-                    _height,
-                    static_cast<int32_t>(mapped.RowPitch),
-                    dstY,
-                    _width,
-                    dstUv,
-                    _width);
+                ::MFCreateSample(&_reusableCpuSample);
             }
             else
             {
-                const uint8_t* srcBytes = static_cast<const uint8_t*>(mapped.pData);
-                const int32_t srcStride = static_cast<int32_t>(mapped.RowPitch);
-                const uint32_t srcW = srcDesc.Width;
-                const uint32_t srcH = srcDesc.Height;
-                for (int32_t y = 0; y < _height; ++y)
-                {
-                    const uint32_t sy = static_cast<uint32_t>((static_cast<uint64_t>(y) * srcH) / static_cast<uint64_t>(_height));
-                    const uint8_t* srcRow = srcBytes + static_cast<size_t>(sy) * srcStride;
-                    uint8_t* yRow = dstY + static_cast<size_t>(y) * _width;
-                    uint8_t* uvRow = (y & 1) == 0 ? (dstUv + static_cast<size_t>(y / 2) * _width) : nullptr;
-                    for (int32_t x = 0; x < _width; ++x)
-                    {
-                        const uint32_t sx = static_cast<uint32_t>((static_cast<uint64_t>(x) * srcW) / static_cast<uint64_t>(_width));
-                        const uint8_t* px = srcRow + static_cast<size_t>(sx) * 4;
-                        const int32_t b = px[0], g = px[1], r = px[2];
-                        int32_t yy = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-                        yRow[x] = static_cast<uint8_t>(std::clamp(yy, 0, 255));
-                        if (uvRow && (x & 1) == 0)
-                        {
-                            int32_t uu = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-                            int32_t vv = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-                            uvRow[x] = static_cast<uint8_t>(std::clamp(uu, 0, 255));
-                            uvRow[x + 1] = static_cast<uint8_t>(std::clamp(vv, 0, 255));
-                        }
-                    }
-                }
+                _reusableCpuSample->RemoveAllBuffers();
             }
-            buffer->Unlock();
-            buffer->SetCurrentLength(nv12Size);
-            srcCtx->Unmap(staging.Get(), 0);
+            _reusableCpuSample->AddBuffer(buffer.Get());
+            _reusableCpuSample->SetSampleTime(timestampHns);
+            _reusableCpuSample->SetSampleDuration(10'000'000LL / _fps);
 
-            ComPtr<IMFSample> sample;
-            ::MFCreateSample(&sample);
-            sample->AddBuffer(buffer.Get());
-            sample->SetSampleTime(timestampHns);
-            sample->SetSampleDuration(10'000'000LL / _fps);
-
-            return SubmitAndDrainLocked(sample.Get(), false);
+            return SubmitAndDrainLocked(_reusableCpuSample.Get(), false);
         }
 
         int32_t UpdateBitrate(int32_t bitrateKbps)
         {
             std::lock_guard<std::mutex> lock(_mutex);
-            _bitrateKbps = std::max(100, bitrateKbps);
+            int32_t clamped = std::max(100, bitrateKbps);
+            if (_codecApi && std::abs(clamped - _lastAppliedBitrateKbps) < 25)
+            {
+                _bitrateKbps = clamped;
+                return REMOTEX_OK;
+            }
+
+            _bitrateKbps = clamped;
             if (!_codecApi)
             {
                 return REMOTEX_OK;
@@ -296,6 +290,18 @@ namespace
             v.vt = VT_UI4;
             v.ulVal = static_cast<ULONG>(_bitrateKbps) * 1000UL;
             HRESULT hr = _codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v);
+
+            VARIANT maxBr{};
+            maxBr.vt = VT_UI4;
+            maxBr.ulVal = static_cast<ULONG>(_bitrateKbps) * 1250UL;
+            _codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &maxBr);
+
+            VARIANT vbv{};
+            vbv.vt = VT_UI4;
+            vbv.ulVal = std::max<ULONG>(32768UL, static_cast<ULONG>(_bitrateKbps) * 55UL);
+            _codecApi->SetValue(&CODECAPI_AVEncCommonBufferSize, &vbv);
+
+            _lastAppliedBitrateKbps = _bitrateKbps;
             return SUCCEEDED(hr) ? REMOTEX_OK : remotex::native::MapHresultToStatus(hr);
         }
 
@@ -340,11 +346,39 @@ namespace
                 return false;
             }
 
-            bool initialized = false;
-            for (UINT32 i = 0; i < count && !initialized; ++i)
+            std::vector<std::pair<int, UINT32>> order;
+            order.reserve(count);
+            for (UINT32 i = 0; i < count; ++i)
             {
+                wchar_t* fn = nullptr;
+                UINT32 fnLen = 0;
+                std::wstring nm;
+                if (SUCCEEDED(activates[i]->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &fn, &fnLen)) && fn)
+                {
+                    nm = fn;
+                    ::CoTaskMemFree(fn);
+                }
+                int score = hardware ? remotex::native::ScoreHardwareMftName(nm) : 10;
+                order.emplace_back(score, i);
+            }
+
+            if (hardware && order.size() > 1)
+            {
+                std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) {
+                    return a.first > b.first;
+                });
+            }
+
+            bool initialized = false;
+            for (const auto& [score, idx] : order)
+            {
+                if (initialized)
+                {
+                    break;
+                }
+
                 ComPtr<IMFTransform> candidate;
-                if (FAILED(activates[i]->ActivateObject(IID_PPV_ARGS(&candidate))) || !candidate)
+                if (FAILED(activates[idx]->ActivateObject(IID_PPV_ARGS(&candidate))) || !candidate)
                 {
                     continue;
                 }
@@ -352,7 +386,7 @@ namespace
                 wchar_t* friendlyName = nullptr;
                 UINT32 nameLen = 0;
                 std::wstring name = hardware ? L"Media Foundation Hardware H.264" : L"Media Foundation Software H.264";
-                if (SUCCEEDED(activates[i]->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &friendlyName, &nameLen)) && friendlyName)
+                if (SUCCEEDED(activates[idx]->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &friendlyName, &nameLen)) && friendlyName)
                 {
                     name = friendlyName;
                     ::CoTaskMemFree(friendlyName);
@@ -407,6 +441,8 @@ namespace
                 {
                     _isAsync = false;
                 }
+
+                attrs->SetUINT32(MF_LOW_LATENCY, TRUE);
 
                 UINT32 d3dAware = 0;
                 if (hardware && SUCCEEDED(attrs->GetUINT32(MF_SA_D3D11_AWARE, &d3dAware)) && d3dAware != 0)
@@ -466,8 +502,13 @@ namespace
 
             VARIANT qvs{};
             qvs.vt = VT_UI4;
-            qvs.ulVal = 33; // Favor low-latency real-time encoding speed over offline quality
+            qvs.ulVal = 35; // Favor low-latency real-time encoding speed
             _codecApi->SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &qvs);
+
+            VARIANT workers{};
+            workers.vt = VT_UI4;
+            workers.ulVal = 4; // Multi-thread software H.264 MFT cleanly on multi-core laptops
+            _codecApi->SetValue(&CODECAPI_AVEncNumWorkerThreads, &workers);
 
             VARIANT rc{};
             rc.vt = VT_UI4;
@@ -479,15 +520,31 @@ namespace
             br.ulVal = static_cast<ULONG>(_bitrateKbps) * 1000UL;
             _codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &br);
 
+            VARIANT maxBr{};
+            maxBr.vt = VT_UI4;
+            maxBr.ulVal = static_cast<ULONG>(_bitrateKbps) * 1250UL;
+            _codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &maxBr);
+
+            VARIANT vbv{};
+            vbv.vt = VT_UI4;
+            vbv.ulVal = std::max<ULONG>(32768UL, static_cast<ULONG>(_bitrateKbps) * 55UL); // ~440ms VBV window bounds IDR UDP bursts over WAN/TURN
+            _codecApi->SetValue(&CODECAPI_AVEncCommonBufferSize, &vbv);
+
             VARIANT bframes{};
             bframes.vt = VT_UI4;
             bframes.ulVal = 0;
             _codecApi->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &bframes);
 
+            VARIANT maxRefs{};
+            maxRefs.vt = VT_UI4;
+            maxRefs.ulVal = 1;
+            _codecApi->SetValue(&CODECAPI_AVEncVideoMaxNumRefFrame, &maxRefs);
+
             VARIANT gop{};
             gop.vt = VT_UI4;
-            gop.ulVal = static_cast<ULONG>(std::max(15, _fps)); // Keyframe every ~1s for fast loss recovery
+            gop.ulVal = static_cast<ULONG>(std::clamp(_fps * 2, 30, 120)); // ~2s GOP balances recovery vs IDR overhead
             _codecApi->SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
+            _lastAppliedBitrateKbps = _bitrateKbps;
         }
 
         bool SetOutputAndInputTypesLocked()
@@ -552,6 +609,18 @@ namespace
             _openedKeyedCache.clear();
             _gpuNv12[0].Reset();
             _gpuNv12[1].Reset();
+            _gpuOutViews[0].Reset();
+            _gpuOutViews[1].Reset();
+            _fallbackStaging.Reset();
+            _fallbackStagingDev = nullptr;
+            _fallbackStagingW = 0;
+            _fallbackStagingH = 0;
+            _reusableCpuNv12Buffer.Reset();
+            _reusableCpuNv12Size = 0;
+            _reusableCpuSample.Reset();
+            _reusableOutSample.Reset();
+            _reusableOutBuffer.Reset();
+            _reusableOutSize = 0;
             _reusableGpuSample.Reset();
             _vpEnumerator.Reset();
             _videoProcessor.Reset();
@@ -767,6 +836,8 @@ namespace
                 _videoProcessor.Reset();
                 _gpuNv12[0].Reset();
                 _gpuNv12[1].Reset();
+                _gpuOutViews[0].Reset();
+                _gpuOutViews[1].Reset();
 
                 D3D11_VIDEO_PROCESSOR_CONTENT_DESC contentDesc{};
                 contentDesc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
@@ -774,13 +845,16 @@ namespace
                 contentDesc.InputHeight = srcH;
                 contentDesc.OutputWidth = static_cast<UINT>(_width);
                 contentDesc.OutputHeight = static_cast<UINT>(_height);
-                contentDesc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+                contentDesc.Usage = D3D11_VIDEO_USAGE_OPTIMAL_QUALITY;
 
                 if (FAILED(_videoDevice->CreateVideoProcessorEnumerator(&contentDesc, &_vpEnumerator)) ||
                     FAILED(_videoDevice->CreateVideoProcessor(_vpEnumerator.Get(), 0, &_videoProcessor)))
                 {
                     return false;
                 }
+
+                // Disable driver auto-denoising/sharpening heuristics to preserve thin desktop font stems cleanly
+                _videoContext->VideoProcessorSetStreamAutoProcessingMode(_videoProcessor.Get(), 0, FALSE);
 
                 D3D11_TEXTURE2D_DESC nv12Desc{};
                 nv12Desc.Width = static_cast<UINT>(_width);
@@ -795,6 +869,13 @@ namespace
                 for (int i = 0; i < 2; ++i)
                 {
                     if (FAILED(_d3dDevice->CreateTexture2D(&nv12Desc, nullptr, &_gpuNv12[i])))
+                    {
+                        return false;
+                    }
+                    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outViewDesc{};
+                    outViewDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+                    outViewDesc.Texture2D.MipSlice = 0;
+                    if (FAILED(_videoDevice->CreateVideoProcessorOutputView(_gpuNv12[i].Get(), _vpEnumerator.Get(), &outViewDesc, &_gpuOutViews[i])))
                     {
                         return false;
                     }
@@ -816,11 +897,8 @@ namespace
                 return false;
             }
 
-            ComPtr<ID3D11VideoProcessorOutputView> outView;
-            D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outViewDesc{};
-            outViewDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
-            outViewDesc.Texture2D.MipSlice = 0;
-            if (FAILED(_videoDevice->CreateVideoProcessorOutputView(_gpuNv12[nv12Idx].Get(), _vpEnumerator.Get(), &outViewDesc, &outView)))
+            ID3D11VideoProcessorOutputView* outViewPtr = _gpuOutViews[nv12Idx].Get();
+            if (!outViewPtr)
             {
                 return false;
             }
@@ -835,7 +913,7 @@ namespace
             stream.Enable = TRUE;
             stream.pInputSurface = inView.Get();
 
-            HRESULT vpHr = _videoContext->VideoProcessorBlt(_videoProcessor.Get(), outView.Get(), 0, 1, &stream);
+            HRESULT vpHr = _videoContext->VideoProcessorBlt(_videoProcessor.Get(), outViewPtr, 0, 1, &stream);
             _d3dContext->Flush();
             if (FAILED(vpHr))
             {
@@ -870,6 +948,12 @@ namespace
 
         int32_t SubmitAndDrainLocked(IMFSample* inputSample, bool usedGpuDirectPath)
         {
+            const int32_t gopFrames = std::clamp(_fps * 2, 30, 120);
+            if (_framesSinceKeyFrame >= gopFrames)
+            {
+                _pendingKeyFrame = true;
+            }
+
             if (_pendingKeyFrame && _codecApi)
             {
                 VARIANT v{};
@@ -877,6 +961,11 @@ namespace
                 v.ulVal = 1;
                 _codecApi->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &v);
                 _pendingKeyFrame = false;
+                _framesSinceKeyFrame = 0;
+            }
+            else
+            {
+                ++_framesSinceKeyFrame;
             }
 
             if (_isAsync && _eventPump)
@@ -884,10 +973,10 @@ namespace
                 DrainAsyncEventsLocked(usedGpuDirectPath);
                 if (_pendingNeedInput == 0)
                 {
-                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(16);
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(6);
                     while (_pendingNeedInput == 0 && std::chrono::steady_clock::now() < deadline)
                     {
-                        if (!_eventPump->Wait(8))
+                        if (!_eventPump->Wait(3))
                         {
                             DrainAsyncEventsLocked(usedGpuDirectPath);
                             break;
@@ -911,6 +1000,12 @@ namespace
                     hr = _mft->ProcessInput(0, inputSample, 0);
                 }
 
+                if (hr == MF_E_NOTACCEPTING)
+                {
+                    // Encoder queue full backpressure: drop input cleanly without blocking capture/render
+                    return REMOTEX_OK;
+                }
+
                 if (FAILED(hr))
                 {
                     return remotex::native::MapHresultToStatus(hr);
@@ -922,10 +1017,14 @@ namespace
                 bool gotOutput = DrainAsyncEventsLocked(usedGpuDirectPath);
                 if (!gotOutput)
                 {
-                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10);
-                    while (!gotOutput && _pendingNeedInput == 0 && std::chrono::steady_clock::now() < deadline)
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(4);
+                    while (!gotOutput && std::chrono::steady_clock::now() < deadline)
                     {
-                        _eventPump->Wait(5);
+                        if (!_eventPump->Wait(2))
+                        {
+                            gotOutput = DrainAsyncEventsLocked(usedGpuDirectPath);
+                            break;
+                        }
                         gotOutput = DrainAsyncEventsLocked(usedGpuDirectPath);
                     }
                 }
@@ -987,25 +1086,46 @@ namespace
             }
         }
 
+        ComPtr<IMFMediaBuffer> AcquireReusableCpuNv12BufferLocked(DWORD requiredBytes)
+        {
+            if (!_reusableCpuNv12Buffer || _reusableCpuNv12Size < requiredBytes)
+            {
+                _reusableCpuNv12Buffer.Reset();
+                _reusableCpuNv12Size = 0;
+                if (FAILED(::MFCreateMemoryBuffer(requiredBytes, &_reusableCpuNv12Buffer)) || !_reusableCpuNv12Buffer)
+                {
+                    return nullptr;
+                }
+                _reusableCpuNv12Size = requiredBytes;
+            }
+            return _reusableCpuNv12Buffer;
+        }
+
         bool DrainSingleOutputLocked(bool usedGpuDirectPath)
         {
             MFT_OUTPUT_DATA_BUFFER outData{};
-            ComPtr<IMFSample> allocatedSample;
 
             if ((_outputStreamInfo.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) == 0)
             {
-                if (FAILED(::MFCreateSample(&allocatedSample)))
-                {
-                    return false;
-                }
-                ComPtr<IMFMediaBuffer> outBuf;
                 DWORD minBytes = std::max<DWORD>(_outputStreamInfo.cbSize, static_cast<DWORD>(_width * _height));
-                if (FAILED(::MFCreateMemoryBuffer(minBytes, &outBuf)))
+                if (!_reusableOutSample || !_reusableOutBuffer || _reusableOutSize < minBytes)
                 {
-                    return false;
+                    _reusableOutSample.Reset();
+                    _reusableOutBuffer.Reset();
+                    _reusableOutSize = 0;
+                    if (FAILED(::MFCreateSample(&_reusableOutSample)) || !_reusableOutSample ||
+                        FAILED(::MFCreateMemoryBuffer(minBytes, &_reusableOutBuffer)) || !_reusableOutBuffer)
+                    {
+                        return false;
+                    }
+                    _reusableOutSample->AddBuffer(_reusableOutBuffer.Get());
+                    _reusableOutSize = minBytes;
                 }
-                allocatedSample->AddBuffer(outBuf.Get());
-                outData.pSample = allocatedSample.Get();
+                else
+                {
+                    _reusableOutBuffer->SetCurrentLength(0);
+                }
+                outData.pSample = _reusableOutSample.Get();
             }
 
             DWORD status = 0;
@@ -1059,6 +1179,10 @@ namespace
                     UINT32 cleanPoint = 0;
                     bool isKey = (SUCCEEDED(outSample->GetUINT32(MFSampleExtension_CleanPoint, &cleanPoint)) && cleanPoint != 0)
                                  || remotex::native::ContainsH264IdrOrSps(data, static_cast<int32_t>(len));
+                    if (isKey)
+                    {
+                        _framesSinceKeyFrame = 0;
+                    }
 
                     if (_onPacket)
                     {
@@ -1133,7 +1257,9 @@ namespace
         bool _isAsync = false;
         bool _isGpuDirectCapable = false;
         bool _pendingKeyFrame = true;
+        int32_t _framesSinceKeyFrame = 0;
         int32_t _pendingNeedInput = 0;
+        int32_t _lastAppliedBitrateKbps = 0;
         std::wstring _adapterName;
         MFT_OUTPUT_STREAM_INFO _outputStreamInfo{};
 
@@ -1158,8 +1284,20 @@ namespace
         ComPtr<ID3D11Texture2D> _openedGpuBgra;
         std::vector<OpenedKeyedEntry> _openedKeyedCache;
         ComPtr<ID3D11Texture2D> _gpuNv12[2];
+        ComPtr<ID3D11VideoProcessorOutputView> _gpuOutViews[2];
         int32_t _nv12Slot = 0;
         ComPtr<IMFSample> _reusableGpuSample;
+
+        ID3D11Device* _fallbackStagingDev = nullptr;
+        ComPtr<ID3D11Texture2D> _fallbackStaging;
+        UINT _fallbackStagingW = 0;
+        UINT _fallbackStagingH = 0;
+        ComPtr<IMFMediaBuffer> _reusableCpuNv12Buffer;
+        DWORD _reusableCpuNv12Size = 0;
+        ComPtr<IMFSample> _reusableCpuSample;
+        ComPtr<IMFSample> _reusableOutSample;
+        ComPtr<IMFMediaBuffer> _reusableOutBuffer;
+        DWORD _reusableOutSize = 0;
     };
 }
 

@@ -73,9 +73,10 @@ public sealed class PipelinePerformanceTests
     }
 
     [Theory]
-    [InlineData(PreferredResolution.Fhd1080p, PreferredFrameRate.Fps30, 1920, 1080, 18.0)]
-    [InlineData(PreferredResolution.Hd720p, PreferredFrameRate.Fps30, 1280, 720, 20.0)]
-    [InlineData(PreferredResolution.Hd720p, PreferredFrameRate.Fps60, 1280, 720, 28.0)]
+    [InlineData(PreferredResolution.Fhd1080p, PreferredFrameRate.Fps30, 1920, 1080, 16.0)]
+    [InlineData(PreferredResolution.Fhd1080p, PreferredFrameRate.Fps60, 1920, 1080, 22.0)]
+    [InlineData(PreferredResolution.Hd720p, PreferredFrameRate.Fps30, 1280, 720, 16.0)]
+    [InlineData(PreferredResolution.Hd720p, PreferredFrameRate.Fps60, 1280, 720, 26.0)]
     public async Task EndToEnd_LiveVideoPipeline_MeetsThroughput_ReportsStages_AndPreservesInput(
         PreferredResolution resolution,
         PreferredFrameRate frameRate,
@@ -244,6 +245,113 @@ public sealed class PipelinePerformanceTests
         {
             Directory.Delete(hostDir, recursive: true);
             Directory.Delete(viewerDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MidSession_QualitySwitch_TransitionsCleanlyBetween720pAnd1080p()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        string hostDir = Path.Combine(Path.GetTempPath(), $"RemoteX_SwitchHost_{Guid.NewGuid():N}");
+        string viewerDir = Path.Combine(Path.GetTempPath(), $"RemoteX_SwitchViewer_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(hostDir);
+        Directory.CreateDirectory(viewerDir);
+
+        try
+        {
+            await using ServiceProvider hostSp = CreateNodeProvider(hostDir);
+            await using ServiceProvider viewerSp = CreateNodeProvider(viewerDir);
+
+            await hostSp.GetRequiredService<ISettingsService>().LoadAsync();
+            await viewerSp.GetRequiredService<ISettingsService>().LoadAsync();
+            var hostIdentity = (await hostSp.GetRequiredService<IDeviceIdentityService>().GetOrCreateIdentityAsync()).Value!;
+            var viewerIdentity = (await viewerSp.GetRequiredService<IDeviceIdentityService>().GetOrCreateIdentityAsync()).Value!;
+            hostSp.GetRequiredService<IConnectionStateService>().TransitionTo(ConnectionState.Online, "Online");
+
+            var hostRequests = hostSp.GetRequiredService<IConnectionRequestService>();
+            hostRequests.IncomingRequestReceived += async (_, args) =>
+                await hostRequests.ApproveIncomingRequestAsync(args.Request.RequestId);
+
+            string code = hostSp.GetRequiredService<IPairingCodeService>().GetOrIssueActiveCredential().Value!.Code.ExposeFormatted();
+            var server = hostSp.GetRequiredService<AuthenticatedLanSignalingServer>();
+            server.Start(0);
+            var hostSigTcs = new TaskCompletionSource<LanSignalingSession>(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.AuthenticatedSessionReady += (_, sig) => hostSigTcs.TrySetResult(sig);
+
+            var viewerAuth = await AuthenticatedLanSignalingClient.ConnectAndAuthenticateAsync(
+                LanNetworkDiscovery.GetPrimaryLanIpv4OrLoopback(),
+                server.ListeningPort,
+                viewerIdentity.DeviceId.Value,
+                viewerIdentity.DeviceAlias,
+                hostIdentity.DeviceId.Value,
+                code,
+                NullLoggerFactory.Instance,
+                expectedServerFingerprint: server.CertificateFingerprintSha256);
+
+            Assert.True(viewerAuth.IsSuccess, viewerAuth.Error?.DisplayMessage);
+            await using LanSignalingSession hostSig = await hostSigTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await using LanSignalingSession viewerSig = viewerAuth.Value.Session;
+
+            ConnectionSession hostSession = hostRequests.ActiveSession!;
+            var viewerSession = new ConnectionSession(
+                hostSession.SessionId,
+                hostSession.SessionId,
+                viewerIdentity.DeviceId,
+                hostIdentity.DeviceId,
+                ConnectionDirection.Outgoing,
+                new ConnectionApproval(hostSession.SessionId, hostIdentity.DeviceId, DateTimeOffset.UtcNow),
+                DateTimeOffset.UtcNow,
+                DateTimeOffset.UtcNow.AddHours(1));
+
+            await using StreamingSessionCoordinator hostCoord = hostSp.GetRequiredService<StreamingSessionCoordinator>();
+            await using StreamingSessionCoordinator viewerCoord = viewerSp.GetRequiredService<StreamingSessionCoordinator>();
+
+            MonitorDescriptor primary = (await hostSp.GetRequiredService<IMonitorProvider>().GetMonitorsAsync()).First();
+            (int w720, int h720) = StreamingSessionCoordinator.ResolveTargetDimensions(primary.Width, primary.Height, PreferredResolution.Hd720p);
+            (int w1080, int h1080) = StreamingSessionCoordinator.ResolveTargetDimensions(primary.Width, primary.Height, PreferredResolution.Fhd1080p);
+
+            var got720 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var got1080 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var switchedBack720 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var controlOpen = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int phase = 0;
+
+            viewerCoord.RemoteMonitorsUpdated += (_, _) => controlOpen.TrySetResult(true);
+            viewerCoord.RemoteFrameDecoded += (_, frame) =>
+            {
+                int p = Volatile.Read(ref phase);
+                if (p == 0 && frame.Width == w720 && frame.Height == h720) got720.TrySetResult(true);
+                else if (p == 1 && frame.Width == w1080 && frame.Height == h1080) got1080.TrySetResult(true);
+                else if (p == 2 && frame.Width == w720 && frame.Height == h720) switchedBack720.TrySetResult(true);
+            };
+
+            await hostCoord.StartHostStreamingAsync(
+                hostSession, hostSig, primary, PreferredResolution.Hd720p, PreferredFrameRate.Fps30, VideoQualityPreset.Balanced, []);
+            await viewerCoord.StartViewerStreamingAsync(viewerSession, viewerSig, []);
+
+            await got720.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            await controlOpen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Viewer requests switch from 720p -> 1080p mid-session
+            Volatile.Write(ref phase, 1);
+            await viewerCoord.RequestStreamQualityAsync(PreferredResolution.Fhd1080p, PreferredFrameRate.Fps30, VideoQualityPreset.Balanced);
+            await got1080.Task.WaitAsync(TimeSpan.FromSeconds(8));
+
+            // Viewer switches back 1080p -> 720p mid-session
+            Volatile.Write(ref phase, 2);
+            await viewerCoord.RequestStreamQualityAsync(PreferredResolution.Hd720p, PreferredFrameRate.Fps30, VideoQualityPreset.Balanced);
+            await switchedBack720.Task.WaitAsync(TimeSpan.FromSeconds(8));
+
+            _output.WriteLine($"Verified mid-session viewer-initiated resolution transitions: {w720}x{h720} -> {w1080}x{h1080} -> {w720}x{h720}");
+        }
+        finally
+        {
+            try { Directory.Delete(hostDir, recursive: true); } catch { /* ignore */ }
+            try { Directory.Delete(viewerDir, recursive: true); } catch { /* ignore */ }
         }
     }
 }

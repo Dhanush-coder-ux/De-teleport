@@ -97,6 +97,21 @@ public sealed partial class MyDevicesViewModel : ViewModelBase
     }
 
     [RelayCommand]
+    private void EditDevice(KnownDeviceRecord? device)
+    {
+        if (device is null)
+        {
+            return;
+        }
+
+        ValidationError = null;
+        NewDeviceId = device.DeviceId.Value;
+        NewDeviceLabel = device.Label;
+        NewDeviceNotes = device.Notes;
+        _toastAction($"Loaded {device.Label} for editing — click Save Device to update.", false);
+    }
+
+    [RelayCommand]
     private async Task RemoveDeviceAsync(KnownDeviceRecord? device)
     {
         if (device is null)

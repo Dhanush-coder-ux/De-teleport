@@ -92,6 +92,12 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     private string _rttIndicator = "0 ms";
 
     [ObservableProperty]
+    private string _jitterIndicator = "0.0 ms";
+
+    [ObservableProperty]
+    private string _connectionTypeIndicator = "Pending";
+
+    [ObservableProperty]
     private string _qualityIndicator = "Idle";
 
     [ObservableProperty]
@@ -203,6 +209,30 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     private bool _isFileTransferPanelOpen;
 
     [ObservableProperty]
+    private bool _isControlsPopoverOpen;
+
+    [ObservableProperty]
+    private bool _isMorePopoverOpen;
+
+    [ObservableProperty]
+    private bool _isToolbarVisible = true;
+
+    [ObservableProperty]
+    private bool _autoHideToolbar = true;
+
+    [ObservableProperty]
+    private bool _isActualSizeView;
+
+    [ObservableProperty]
+    private bool _isViewerMouseInputEnabled = true;
+
+    [ObservableProperty]
+    private bool _isViewerKeyboardInputEnabled = true;
+
+    [ObservableProperty]
+    private bool _showRemoteCursor = true;
+
+    [ObservableProperty]
     private string? _inputErrorMessage;
 
     [ObservableProperty]
@@ -220,6 +250,30 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     public event EventHandler<RemoteControlRequestViewModel?>? HostControlPromptChanged;
     public event EventHandler<bool>? HostControlActiveChanged;
     public event EventHandler? LanViewerSessionDisconnected;
+    public event EventHandler? ReturnToDashboardRequested;
+
+    public bool HasAnyPopoverOpen => IsControlsPopoverOpen || IsMorePopoverOpen;
+    public global::Avalonia.Media.Stretch VideoStretch => IsActualSizeView ? global::Avalonia.Media.Stretch.None : global::Avalonia.Media.Stretch.Uniform;
+    public global::Avalonia.Controls.Primitives.ScrollBarVisibility VideoScrollVisibility =>
+        IsActualSizeView
+            ? global::Avalonia.Controls.Primitives.ScrollBarVisibility.Auto
+            : global::Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled;
+    public string FullScreenButtonLabel => IsFullScreen ? "Exit Full Screen" : "Full Screen";
+    public string ConnectionPillLabel => IsStreaming ? "Connected" : (IsCapturing ? "Local Preview" : "Connecting");
+    public bool IsLocalPreviewOnly => CanUseLocalCapture && !HasActiveRemoteSession;
+    public bool IsClipboardStatusOnly => !CanRequestClipboard && !CanHostEnableClipboard && !IsClipboardEnabled;
+    public bool IsAudioStatusOnly => !CanRequestAudio && !CanHostEnableAudio && !IsAudioEnabled;
+    public string ActiveInputModeText
+    {
+        get
+        {
+            if (!IsControlEnabled) return "View Only";
+            if (IsViewerMouseInputEnabled && IsViewerKeyboardInputEnabled) return "Mouse & Keyboard";
+            if (IsViewerMouseInputEnabled) return "Mouse Only";
+            if (IsViewerKeyboardInputEnabled) return "Keyboard Only";
+            return "Paused Locally";
+        }
+    }
 
     public bool CanRequestControl => IsStreaming && IsViewerSession && !IsControlEnabled && !IsControlRequested;
     public bool CanReleaseControl => IsStreaming && IsViewerSession && IsControlEnabled;
@@ -252,8 +306,8 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     public ObservableCollection<MonitorOptionItem> MonitorOptions { get; } = [];
     public ObservableCollection<FileTransferItemViewModel> FileTransfers { get; } = [];
 
-    public IReadOnlyList<PreferredResolution> ResolutionOptions { get; } = Enum.GetValues<PreferredResolution>();
-    public IReadOnlyList<PreferredFrameRate> FrameRateOptions { get; } = Enum.GetValues<PreferredFrameRate>();
+    public IReadOnlyList<PreferredResolution> ResolutionOptions { get; } = [PreferredResolution.Hd720p, PreferredResolution.Fhd1080p];
+    public IReadOnlyList<PreferredFrameRate> FrameRateOptions { get; } = [PreferredFrameRate.Fps30, PreferredFrameRate.Fps60];
     public IReadOnlyList<VideoQualityPreset> QualityPresetOptions { get; } = Enum.GetValues<VideoQualityPreset>();
 
     public SessionViewerViewModel(
@@ -336,8 +390,12 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
         IsFileTransferPanelOpen = false;
 
         AppSettings settings = _settingsService.CurrentSettings;
-        SelectedResolution = settings.PreferredResolution;
-        SelectedFrameRate = settings.PreferredFrameRate;
+        SelectedResolution = settings.PreferredResolution == PreferredResolution.Fhd1080p
+            ? PreferredResolution.Fhd1080p
+            : PreferredResolution.Hd720p;
+        SelectedFrameRate = settings.PreferredFrameRate == PreferredFrameRate.Fps60
+            ? PreferredFrameRate.Fps60
+            : PreferredFrameRate.Fps30;
         SelectedQualityPreset = settings.VideoQualityPreset;
 
         UpdateTelemetryLabels();
@@ -418,6 +476,13 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
         }
 
         IsDisplaySettingsOpen = false;
+        IsControlsPopoverOpen = false;
+        IsMorePopoverOpen = false;
+        IsToolbarVisible = true;
+        IsActualSizeView = false;
+        IsViewerMouseInputEnabled = true;
+        IsViewerKeyboardInputEnabled = true;
+        NotifyToolbarProperties();
     }
 
     public void UpdateDurationTick()
@@ -467,6 +532,8 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
             BitrateIndicator = "0 kbps";
             PacketLossIndicator = "0.0%";
             RttIndicator = "0 ms";
+            JitterIndicator = "0.0 ms";
+            ConnectionTypeIndicator = "Pending";
             QualityIndicator = IsMockSession
                 ? $"Mock Signaling · {SelectedQualityPreset}"
                 : _captureService.AdapterName;
@@ -549,6 +616,7 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
             IsStreaming = true;
             StatusLabel = "WebRTC Streaming";
             NotifyControlCommandProperties();
+            NotifyToolbarProperties();
         }
         catch (Exception ex)
         {
@@ -565,6 +633,8 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
         StreamingSessionCoordinator? coord = _streamingCoordinator;
         _streamingCoordinator = null;
         IsStreaming = false;
+        IsToolbarVisible = true;
+        NotifyToolbarProperties();
         HostControlPromptChanged?.Invoke(this, null);
         HostControlActiveChanged?.Invoke(this, false);
         ApplyControlPermissionState(RemoteControlPermissionState.Disabled, "Stream stopped.");
@@ -655,6 +725,10 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
             BitrateIndicator = $"{snap.BitrateKbps} kbps";
             PacketLossIndicator = $"{snap.PacketLossPercent:F1}%";
             RttIndicator = $"{snap.RoundTripTimeMs:F0} ms";
+            JitterIndicator = $"{snap.JitterMs:F1} ms";
+            ConnectionTypeIndicator = snap.ConnectionState == WebRtcConnectionState.Connected
+                ? (snap.IsTurnRelayActive ? "TURN Relay" : "Direct")
+                : snap.ConnectionState.ToString();
 
             string mode = snap.IsGpuDirectPathActive ? "GPU-Direct" : (snap.IsHardwareAccelerated ? "Hardware" : "Software");
             string routeLabel = snap.IsTurnRelayActive ? $"TURN Relay ({snap.SelectedCandidatePairDetail})" : snap.SelectedCandidatePairDetail;
@@ -1319,9 +1393,50 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
         _toastAction("Remote control stopped and all held inputs released.", false);
     }
 
+    partial void OnIsControlsPopoverOpenChanged(bool value) => NotifyToolbarProperties();
+    partial void OnIsMorePopoverOpenChanged(bool value) => NotifyToolbarProperties();
+    partial void OnIsFullScreenChanged(bool value) => NotifyToolbarProperties();
+    partial void OnIsActualSizeViewChanged(bool value)
+    {
+        OnPropertyChanged(nameof(VideoStretch));
+        OnPropertyChanged(nameof(VideoScrollVisibility));
+    }
+    partial void OnIsViewerMouseInputEnabledChanged(bool value) => OnPropertyChanged(nameof(ActiveInputModeText));
+    partial void OnIsViewerKeyboardInputEnabledChanged(bool value) => OnPropertyChanged(nameof(ActiveInputModeText));
+    partial void OnIsControlEnabledChanged(bool value) => OnPropertyChanged(nameof(ActiveInputModeText));
+    partial void OnIsStreamingChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ConnectionPillLabel));
+        OnPropertyChanged(nameof(CanRequestControl));
+        OnPropertyChanged(nameof(CanReleaseControl));
+        OnPropertyChanged(nameof(CanHostEnableControl));
+        OnPropertyChanged(nameof(CanHostStopControl));
+        OnPropertyChanged(nameof(CanRequestClipboard));
+        OnPropertyChanged(nameof(CanViewerStopClipboard));
+        OnPropertyChanged(nameof(CanHostEnableClipboard));
+        OnPropertyChanged(nameof(CanHostStopClipboard));
+        OnPropertyChanged(nameof(CanRequestAudio));
+        OnPropertyChanged(nameof(CanHostEnableAudio));
+        OnPropertyChanged(nameof(CanViewerMuteAudio));
+        OnPropertyChanged(nameof(IsClipboardStatusOnly));
+        OnPropertyChanged(nameof(IsAudioStatusOnly));
+    }
+
+    partial void OnIsCapturingChanged(bool value) => OnPropertyChanged(nameof(ConnectionPillLabel));
+    partial void OnCanUseLocalCaptureChanged(bool value) => OnPropertyChanged(nameof(IsLocalPreviewOnly));
+    partial void OnHasActiveRemoteSessionChanged(bool value) => OnPropertyChanged(nameof(IsLocalPreviewOnly));
+
+    private void NotifyToolbarProperties()
+    {
+        OnPropertyChanged(nameof(HasAnyPopoverOpen));
+        OnPropertyChanged(nameof(FullScreenButtonLabel));
+        OnPropertyChanged(nameof(ConnectionPillLabel));
+        OnPropertyChanged(nameof(ActiveInputModeText));
+    }
+
     public void SendViewerPointerMove(double normalizedX, double normalizedY)
     {
-        if (_streamingCoordinator is null || !IsViewerSession || !IsControlEnabled)
+        if (_streamingCoordinator is null || !IsViewerSession || !IsControlEnabled || !IsViewerMouseInputEnabled)
         {
             return;
         }
@@ -1332,7 +1447,7 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
 
     public void SendViewerPointerButton(RemoteMouseButton button, bool isPressed, double normalizedX, double normalizedY)
     {
-        if (_streamingCoordinator is null || !IsViewerSession || !IsControlEnabled)
+        if (_streamingCoordinator is null || !IsViewerSession || !IsControlEnabled || !IsViewerMouseInputEnabled)
         {
             return;
         }
@@ -1344,7 +1459,7 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
 
     public void SendViewerScroll(double deltaX, double deltaY, double normalizedX, double normalizedY)
     {
-        if (_streamingCoordinator is null || !IsViewerSession || !IsControlEnabled)
+        if (_streamingCoordinator is null || !IsViewerSession || !IsControlEnabled || !IsViewerMouseInputEnabled)
         {
             return;
         }
@@ -1356,13 +1471,91 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
 
     public void SendViewerKey(RemoteKeyEvent keyEvent)
     {
-        if (_streamingCoordinator is null || !IsViewerSession || !IsControlEnabled)
+        if (_streamingCoordinator is null || !IsViewerSession || !IsControlEnabled || !IsViewerKeyboardInputEnabled)
         {
             return;
         }
 
         _ = _streamingCoordinator.SendKeyAsync(keyEvent);
     }
+
+    [RelayCommand]
+    private void ToggleControlsPopover()
+    {
+        bool next = !IsControlsPopoverOpen;
+        IsMorePopoverOpen = false;
+        IsControlsPopoverOpen = next;
+        IsToolbarVisible = true;
+    }
+
+    [RelayCommand]
+    private void ToggleMorePopover()
+    {
+        bool next = !IsMorePopoverOpen;
+        IsControlsPopoverOpen = false;
+        IsMorePopoverOpen = next;
+        IsToolbarVisible = true;
+    }
+
+    [RelayCommand]
+    private void ClosePopovers()
+    {
+        IsControlsPopoverOpen = false;
+        IsMorePopoverOpen = false;
+    }
+
+    [RelayCommand]
+    private void SetFitToWindow() => IsActualSizeView = false;
+
+    [RelayCommand]
+    private void SetActualSizeView() => IsActualSizeView = true;
+
+    [RelayCommand]
+    private void SendTaskManagerShortcut()
+    {
+        if (_streamingCoordinator is null || !IsViewerSession || !IsControlEnabled)
+        {
+            _toastAction("Enable remote control first to send keyboard shortcuts.", true);
+            return;
+        }
+
+        const int vkCtrl = 0x11;
+        const int vkShift = 0x10;
+        const int vkEsc = 0x1B;
+        SendViewerKey(new RemoteKeyEvent(vkCtrl, IsPressed: true, Shift: false, Control: true, Alt: false, Meta: false));
+        SendViewerKey(new RemoteKeyEvent(vkShift, IsPressed: true, Shift: true, Control: true, Alt: false, Meta: false));
+        SendViewerKey(new RemoteKeyEvent(vkEsc, IsPressed: true, Shift: true, Control: true, Alt: false, Meta: false));
+        SendViewerKey(new RemoteKeyEvent(vkEsc, IsPressed: false, Shift: true, Control: true, Alt: false, Meta: false));
+        SendViewerKey(new RemoteKeyEvent(vkShift, IsPressed: false, Shift: false, Control: true, Alt: false, Meta: false));
+        SendViewerKey(new RemoteKeyEvent(vkCtrl, IsPressed: false, Shift: false, Control: false, Alt: false, Meta: false));
+    }
+
+    [RelayCommand]
+    private void SendAltTabShortcut()
+    {
+        if (_streamingCoordinator is null || !IsViewerSession || !IsControlEnabled)
+        {
+            _toastAction("Enable remote control first to send keyboard shortcuts.", true);
+            return;
+        }
+
+        const int vkAlt = 0x12;
+        const int vkTab = 0x09;
+        SendViewerKey(new RemoteKeyEvent(vkAlt, IsPressed: true, Shift: false, Control: false, Alt: true, Meta: false));
+        SendViewerKey(new RemoteKeyEvent(vkTab, IsPressed: true, Shift: false, Control: false, Alt: true, Meta: false));
+        SendViewerKey(new RemoteKeyEvent(vkTab, IsPressed: false, Shift: false, Control: false, Alt: true, Meta: false));
+        SendViewerKey(new RemoteKeyEvent(vkAlt, IsPressed: false, Shift: false, Control: false, Alt: false, Meta: false));
+    }
+
+    [RelayCommand]
+    private void ReturnToDashboard()
+    {
+        ClosePopovers();
+        ReturnToDashboardRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    [RelayCommand]
+    private void ReleaseKeys() => ReleaseViewerHeldInputs();
 
     public void ReleaseViewerHeldInputs()
     {
@@ -1762,9 +1955,9 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
             VideoQualityPreset = SelectedQualityPreset
         });
 
-        if (_streamingCoordinator is { Role: WebRtcPeerRole.HostSender, IsStreaming: true })
+        if (_streamingCoordinator is { IsStreaming: true })
         {
-            await _streamingCoordinator.UpdateStreamQualityAsync(
+            await _streamingCoordinator.RequestStreamQualityAsync(
                 SelectedResolution,
                 SelectedFrameRate,
                 SelectedQualityPreset);

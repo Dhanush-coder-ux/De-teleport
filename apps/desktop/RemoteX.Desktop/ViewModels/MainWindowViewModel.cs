@@ -170,6 +170,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
             DispatchToUi(() => ActiveControlRequest = prompt);
         SessionViewerViewModel.HostControlActiveChanged += (_, active) =>
             DispatchToUi(() => IsHostRemoteControlActive = active);
+        SessionViewerViewModel.ReturnToDashboardRequested += (_, _) =>
+            DispatchToUi(() => NavigateTo(NavigationSection.Home, null));
         SessionViewerViewModel.LanViewerSessionDisconnected += (_, _) =>
             DispatchToUi(() =>
             {
@@ -189,6 +191,21 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
     public bool IsDevicesSelected => SelectedSection == NavigationSection.MyDevices;
     public bool IsSettingsSelected => SelectedSection == NavigationSection.Settings;
     public bool IsAboutSelected => SelectedSection == NavigationSection.About;
+
+    public bool IsImmersiveSessionActive => SelectedSection == NavigationSection.SessionViewer && HasActiveSession;
+    public bool ShowDashboardChrome => !IsImmersiveSessionActive;
+
+    partial void OnSelectedSectionChanged(NavigationSection value)
+    {
+        OnPropertyChanged(nameof(IsImmersiveSessionActive));
+        OnPropertyChanged(nameof(ShowDashboardChrome));
+    }
+
+    partial void OnHasActiveSessionChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsImmersiveSessionActive));
+        OnPropertyChanged(nameof(ShowDashboardChrome));
+    }
 
     public async Task InitializeAsync()
     {
@@ -393,7 +410,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
                 ConnectionDirection.Incoming,
                 _timeProvider.GetUtcNow(),
                 invite.ExpiresAtUtc,
-                requesterInfo: new RemoteDeviceInfo(requesterId, invite.ViewerName, "RemoteX Peer", "0.6.0", IsMockPeer: false),
+                requesterInfo: new RemoteDeviceInfo(requesterId, invite.ViewerName, "De-Tele Peer", "0.6.0", IsMockPeer: false),
                 requiresPairingCode: false,
                 isMockSimulation: false);
             request.MarkAwaitingApproval();

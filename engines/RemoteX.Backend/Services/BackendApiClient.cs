@@ -31,7 +31,7 @@ public sealed class BackendApiClient : IBackendApiClient
         string rawUrl = settingsService.CurrentSettings.Sanitize().BackendBaseUrl;
         _baseAddress = Uri.TryCreate(rawUrl, UriKind.Absolute, out Uri? parsed)
             ? parsed
-            : new Uri("http://127.0.0.1:8000");
+            : new Uri("http://157.180.41.252:8090");
     }
 
     public Uri BaseAddress

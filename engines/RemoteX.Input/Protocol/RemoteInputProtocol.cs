@@ -19,7 +19,9 @@ public enum RemoteInputMessageType : byte
     MonitorSync = 15,
     SelectMonitor = 16,
     RequestKeyFrame = 17,
-    RequestMonitorSync = 18
+    RequestMonitorSync = 18,
+    SelectStreamQuality = 19,
+    ViewerTelemetry = 20
 }
 
 public sealed record RemoteInputEnvelope(
@@ -144,7 +146,9 @@ public static class RemoteInputProtocol
             RemoteInputMessageType.ReleaseAllInputs or
             RemoteInputMessageType.SelectMonitor or
             RemoteInputMessageType.RequestKeyFrame or
-            RemoteInputMessageType.RequestMonitorSync))
+            RemoteInputMessageType.RequestMonitorSync or
+            RemoteInputMessageType.SelectStreamQuality or
+            RemoteInputMessageType.ViewerTelemetry))
         {
             throw new ArgumentOutOfRangeException(nameof(type), "Unsupported control signal message type.");
         }
@@ -341,6 +345,8 @@ public static class RemoteInputProtocol
             case RemoteInputMessageType.SelectMonitor:
             case RemoteInputMessageType.RequestKeyFrame:
             case RemoteInputMessageType.RequestMonitorSync:
+            case RemoteInputMessageType.SelectStreamQuality:
+            case RemoteInputMessageType.ViewerTelemetry:
                 if (!TryReadLengthPrefixedString(body, MaxReasonUtf8Bytes, out string reasonOrMon, out int txtConsumed) ||
                     txtConsumed != body.Length)
                 {

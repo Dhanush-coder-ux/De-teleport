@@ -69,3 +69,53 @@ public sealed class StringNotEmptyConverter : IValueConverter
     public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
         => throw new NotSupportedException();
 }
+
+public sealed class IntIsZeroConverter : IValueConverter
+{
+    public static readonly IntIsZeroConverter Instance = new();
+
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+        => value switch
+        {
+            int count => count == 0,
+            long longCount => longCount == 0,
+            _ => true
+        };
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+        => throw new NotSupportedException();
+}
+
+public sealed class EnumDisplayConverter : IValueConverter
+{
+    public static readonly EnumDisplayConverter Instance = new();
+
+    public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        return value switch
+        {
+            PreferredResolution.Auto => "Auto (Native)",
+            PreferredResolution.Hd720p => "720p HD",
+            PreferredResolution.Fhd1080p => "1080p Full HD",
+            PreferredResolution.Qhd1440p => "1440p QHD",
+            PreferredResolution.Uhd4K => "4K UHD",
+            PreferredFrameRate.Fps30 => "30 FPS",
+            PreferredFrameRate.Fps60 => "60 FPS",
+            VideoQualityPreset.LowBandwidth => "Performance",
+            VideoQualityPreset.Balanced => "Balanced",
+            VideoQualityPreset.HighQuality => "Quality",
+            AppThemePreference.Light => "Light",
+            AppThemePreference.Dark => "Dark",
+            SignalingConnectionMode.LanDirect => "LAN Direct",
+            SignalingConnectionMode.CentralizedBackend => "Cloud Backend (WAN)",
+            IceFallbackStrategy.AutoDirectWithTurnFallback => "Auto P2P + TURN Relay",
+            IceFallbackStrategy.LanDirectOnly => "LAN Direct Only",
+            IceFallbackStrategy.PreferTurnRelay => "Prefer TURN Relay",
+            null => string.Empty,
+            _ => value.ToString()
+        };
+    }
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+        => throw new NotSupportedException();
+}

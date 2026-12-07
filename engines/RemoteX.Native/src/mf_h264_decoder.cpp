@@ -79,33 +79,47 @@ namespace
                 _receivedFirstKeyframe = true;
             }
 
-            ComPtr<IMFMediaBuffer> inBuf;
-            HRESULT hr = ::MFCreateMemoryBuffer(static_cast<DWORD>(length), &inBuf);
-            if (FAILED(hr))
+            if (!_reusableInBuffer || _reusableInBufSize < static_cast<DWORD>(length))
             {
-                return remotex::native::MapHresultToStatus(hr);
+                _reusableInBuffer.Reset();
+                _reusableInBufSize = 0;
+                DWORD allocSize = std::max<DWORD>(static_cast<DWORD>(length), 64 * 1024);
+                HRESULT hrBuf = ::MFCreateMemoryBuffer(allocSize, &_reusableInBuffer);
+                if (FAILED(hrBuf) || !_reusableInBuffer)
+                {
+                    return remotex::native::MapHresultToStatus(hrBuf);
+                }
+                _reusableInBufSize = allocSize;
             }
 
             BYTE* dst = nullptr;
-            hr = inBuf->Lock(&dst, nullptr, nullptr);
+            HRESULT hr = _reusableInBuffer->Lock(&dst, nullptr, nullptr);
             if (FAILED(hr) || !dst)
             {
                 return remotex::native::MapHresultToStatus(hr);
             }
 
             memcpy(dst, data, static_cast<size_t>(length));
-            inBuf->Unlock();
-            inBuf->SetCurrentLength(static_cast<DWORD>(length));
+            _reusableInBuffer->Unlock();
+            _reusableInBuffer->SetCurrentLength(static_cast<DWORD>(length));
 
-            ComPtr<IMFSample> sample;
-            hr = ::MFCreateSample(&sample);
-            if (FAILED(hr))
+            if (!_reusableInSample)
             {
-                return remotex::native::MapHresultToStatus(hr);
+                hr = ::MFCreateSample(&_reusableInSample);
+                if (FAILED(hr) || !_reusableInSample)
+                {
+                    return remotex::native::MapHresultToStatus(hr);
+                }
+                _reusableInSample->AddBuffer(_reusableInBuffer.Get());
+            }
+            else
+            {
+                _reusableInSample->RemoveAllBuffers();
+                _reusableInSample->AddBuffer(_reusableInBuffer.Get());
             }
 
-            sample->AddBuffer(inBuf.Get());
-            sample->SetSampleTime(timestampHns);
+            _reusableInSample->SetSampleTime(timestampHns);
+            ComPtr<IMFSample> sample = _reusableInSample;
 
             if (_isAsync && _eventGen)
             {
@@ -242,13 +256,25 @@ namespace
                 attrs->SetUINT32(MF_LOW_LATENCY, TRUE);
 
                 UINT32 d3dAware = 0;
-                if (hardware && SUCCEEDED(attrs->GetUINT32(MF_SA_D3D11_AWARE, &d3dAware)) && d3dAware != 0)
+                if (_preferHardware && SUCCEEDED(attrs->GetUINT32(MF_SA_D3D11_AWARE, &d3dAware)) && d3dAware != 0)
                 {
                     if (EnsureD3D11DeviceLocked())
                     {
-                        _mft->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(_dxgiManager.Get()));
+                        if (SUCCEEDED(_mft->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(_dxgiManager.Get()))))
+                        {
+                            _isHardware = true;
+                        }
                     }
                 }
+            }
+
+            ComPtr<ICodecAPI> decApi;
+            if (_preferHardware && SUCCEEDED(_mft.As(&decApi)) && decApi)
+            {
+                VARIANT v{};
+                v.vt = VT_BOOL;
+                v.boolVal = VARIANT_TRUE;
+                decApi->SetValue(&CODECAPI_AVDecVideoAcceleration_H264, &v);
             }
 
             ComPtr<IMFMediaType> inType;
@@ -406,19 +432,26 @@ namespace
 
                 if ((_outputStreamInfo.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) == 0)
                 {
-                    if (FAILED(::MFCreateSample(&allocatedSample)))
-                    {
-                        return;
-                    }
-                    ComPtr<IMFMediaBuffer> outBuf;
                     DWORD minBytes = std::max<DWORD>(_outputStreamInfo.cbSize, static_cast<DWORD>(_codedWidth * _codedHeight * 3 / 2));
                     if (minBytes == 0) minBytes = 1920 * 1088 * 3 / 2;
-                    if (FAILED(::MFCreateMemoryBuffer(minBytes, &outBuf)))
+                    if (!_reusableOutSample || !_reusableOutBuffer || _reusableOutBufSize < minBytes)
                     {
-                        return;
+                        _reusableOutSample.Reset();
+                        _reusableOutBuffer.Reset();
+                        _reusableOutBufSize = 0;
+                        if (FAILED(::MFCreateSample(&_reusableOutSample)) || !_reusableOutSample ||
+                            FAILED(::MFCreateMemoryBuffer(minBytes, &_reusableOutBuffer)) || !_reusableOutBuffer)
+                        {
+                            return;
+                        }
+                        _reusableOutSample->AddBuffer(_reusableOutBuffer.Get());
+                        _reusableOutBufSize = minBytes;
                     }
-                    allocatedSample->AddBuffer(outBuf.Get());
-                    outData.pSample = allocatedSample.Get();
+                    else
+                    {
+                        _reusableOutBuffer->SetCurrentLength(0);
+                    }
+                    outData.pSample = _reusableOutSample.Get();
                 }
 
                 DWORD status = 0;
@@ -578,6 +611,12 @@ namespace
                 _mft->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
             }
 
+            _reusableInSample.Reset();
+            _reusableInBuffer.Reset();
+            _reusableInBufSize = 0;
+            _reusableOutSample.Reset();
+            _reusableOutBuffer.Reset();
+            _reusableOutBufSize = 0;
             _eventGen.Reset();
             _mft.Reset();
             _pendingNeedInput = 0;
@@ -623,6 +662,13 @@ namespace
         int32_t _visibleHeight = 0;
         int32_t _nv12Stride = 0;
         std::vector<uint8_t> _bgraScratch;
+
+        ComPtr<IMFSample> _reusableInSample;
+        ComPtr<IMFMediaBuffer> _reusableInBuffer;
+        DWORD _reusableInBufSize = 0;
+        ComPtr<IMFSample> _reusableOutSample;
+        ComPtr<IMFMediaBuffer> _reusableOutBuffer;
+        DWORD _reusableOutBufSize = 0;
 
         ComPtr<IMFTransform> _mft;
         ComPtr<IMFMediaEventGenerator> _eventGen;

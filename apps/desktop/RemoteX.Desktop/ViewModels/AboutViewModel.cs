@@ -4,8 +4,8 @@ namespace RemoteX.Desktop.ViewModels;
 
 public sealed class AboutViewModel : ViewModelBase
 {
-    public string ApplicationName => "RemoteX";
-    public string Version => "0.3.0 (Milestone 3 — WebRTC H.264 Streaming)";
+    public string ApplicationName => "De-Tele";
+    public string Version => "0.7.0 (De-Tele Desktop Edition)";
     public string BuildConfiguration =>
 #if DEBUG
         "Debug";
@@ -18,7 +18,7 @@ public sealed class AboutViewModel : ViewModelBase
 
     public IReadOnlyList<LicenseEntry> OpenSourceLicenses { get; } =
     [
-        new("RemoteX", "MIT License", "Cross-platform remote desktop architecture, native WGC/DXGI/MF engines."),
+        new("De-Tele", "MIT License", "Cross-platform remote desktop architecture, native WGC/DXGI/MF engines."),
         new("Avalonia UI", "MIT License", "Cross-platform .NET XAML UI framework."),
         new("CommunityToolkit.Mvvm", "MIT License", "Source-generated MVVM observable properties and commands."),
         new("Microsoft.Extensions.*", "MIT License", "Dependency injection, structured logging, and configuration."),

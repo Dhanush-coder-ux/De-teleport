@@ -68,7 +68,7 @@ public sealed class ConnectionRequestService : IConnectionRequestService
             return OperationResult<ConnectionRequest>.Failure(
                 ErrorCode.InvalidDeviceId,
                 "Invalid target device ID format.",
-                "Enter a valid 9-digit RemoteX Device ID (e.g. 482-910-374).");
+                "Enter a valid 9-digit De-Tele Device ID (e.g. 482-910-374).");
         }
 
         if (string.IsNullOrWhiteSpace(pairingCodeInput))
@@ -129,7 +129,7 @@ public sealed class ConnectionRequestService : IConnectionRequestService
                 return OperationResult<ConnectionRequest>.Failure(
                     ErrorCode.DeviceOffline,
                     $"Cannot connect while state is {_connectionStateService.CurrentState}.",
-                    "RemoteX must be Online to initiate a remote connection.");
+                    "De-Tele must be Online to initiate a remote connection.");
             }
 
             DateTimeOffset now = _timeProvider.GetUtcNow();

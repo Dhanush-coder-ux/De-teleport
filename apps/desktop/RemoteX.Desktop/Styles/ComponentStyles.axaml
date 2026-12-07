@@ -1,14 +1,28 @@
 <Styles xmlns="https://github.com/avaloniaui"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="using:RemoteX.Desktop.Controls">
   <!-- Typography -->
+  <Style Selector="Window">
+    <Setter Property="FontFamily" Value="{StaticResource SystemFont}" />
+  </Style>
+
   <Style Selector="TextBlock">
+    <Setter Property="FontFamily" Value="{StaticResource SystemFont}" />
     <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
     <Setter Property="FontSize" Value="13.5" />
   </Style>
 
-  <Style Selector="TextBlock.page-title">
-    <Setter Property="FontSize" Value="22" />
+  <Style Selector="TextBlock.display-title">
+    <Setter Property="FontSize" Value="28" />
     <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="LetterSpacing" Value="-0.3" />
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+  </Style>
+
+  <Style Selector="TextBlock.page-title">
+    <Setter Property="FontSize" Value="24" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="LetterSpacing" Value="-0.2" />
     <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
   </Style>
 
@@ -29,28 +43,223 @@
     <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
   </Style>
 
-  <Style Selector="TextBlock.mono-id">
-    <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Courier New, monospace" />
-    <Setter Property="FontSize" Value="22" />
+  <Style Selector="TextBlock.group-header">
+    <Setter Property="FontSize" Value="11" />
     <Setter Property="FontWeight" Value="SemiBold" />
-    <Setter Property="LetterSpacing" Value="0.5" />
+    <Setter Property="LetterSpacing" Value="0.8" />
+    <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
   </Style>
 
-  <!-- Cards -->
-  <Style Selector="Border.card">
-    <Setter Property="Background" Value="{DynamicResource SurfacePrimaryBrush}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="10" />
-    <Setter Property="Padding" Value="20" />
+  <Style Selector="TextBlock.hero-mono">
+    <Setter Property="FontFamily" Value="{StaticResource MonoFont}" />
+    <Setter Property="FontSize" Value="30" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="LetterSpacing" Value="1.2" />
   </Style>
 
-  <Style Selector="Border.card-subtle">
+  <Style Selector="TextBlock.mono-id">
+    <Setter Property="FontFamily" Value="{StaticResource MonoFont}" />
+    <Setter Property="FontSize" Value="21" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="LetterSpacing" Value="0.8" />
+  </Style>
+
+  <!-- Reusable Glass Surface Component Library -->
+  <Style Selector="controls|GlassSurface">
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border CornerRadius="{TemplateBinding CornerRadius}"
+                Background="{DynamicResource SurfacePrimaryBrush}"
+                BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
+                BorderThickness="1"
+                BoxShadow="{DynamicResource GlassCardShadow}"
+                ClipToBounds="True">
+          <Grid>
+            <Border Height="1"
+                    VerticalAlignment="Top"
+                    Margin="18,0"
+                    IsHitTestVisible="False"
+                    Background="{DynamicResource GlassTopHighlightBrush}" />
+            <ContentPresenter Content="{TemplateBinding Content}"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              Margin="{TemplateBinding SurfacePadding}" />
+          </Grid>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+
+  <Style Selector="controls|FloatingPanel">
+    <Setter Property="CornerRadius" Value="20" />
+    <Setter Property="SurfacePadding" Value="22" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border CornerRadius="{TemplateBinding CornerRadius}"
+                Background="{DynamicResource SurfaceElevatedBrush}"
+                BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
+                BorderThickness="1"
+                BoxShadow="{DynamicResource GlassCardShadow}"
+                ClipToBounds="True">
+          <Grid>
+            <Border Height="1"
+                    VerticalAlignment="Top"
+                    Margin="20,0"
+                    IsHitTestVisible="False"
+                    Background="{DynamicResource GlassTopHighlightBrush}" />
+            <ContentPresenter Content="{TemplateBinding Content}"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              Margin="{TemplateBinding SurfacePadding}" />
+          </Grid>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+
+  <Style Selector="controls|FloatingSidebar">
+    <Setter Property="CornerRadius" Value="20" />
+    <Setter Property="SurfacePadding" Value="14,18" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border CornerRadius="{TemplateBinding CornerRadius}"
+                Background="{DynamicResource SidebarBackgroundBrush}"
+                BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
+                BorderThickness="1"
+                BoxShadow="{DynamicResource FloatingSidebarShadow}"
+                ClipToBounds="True">
+          <Grid>
+            <Border Height="1"
+                    VerticalAlignment="Top"
+                    Margin="18,0"
+                    IsHitTestVisible="False"
+                    Background="{DynamicResource GlassTopHighlightBrush}" />
+            <ContentPresenter Content="{TemplateBinding Content}"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              Margin="{TemplateBinding SurfacePadding}" />
+          </Grid>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+
+  <Style Selector="controls|FloatingToolbar">
+    <Setter Property="CornerRadius" Value="16" />
+    <Setter Property="SurfacePadding" Value="10,6" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border CornerRadius="{TemplateBinding CornerRadius}"
+                Background="{DynamicResource FloatingGlassBrush}"
+                BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
+                BorderThickness="1"
+                BoxShadow="{DynamicResource FloatingHudShadow}"
+                ClipToBounds="True">
+          <Grid>
+            <Border Height="1"
+                    VerticalAlignment="Top"
+                    Margin="14,0"
+                    IsHitTestVisible="False"
+                    Background="{DynamicResource GlassTopHighlightBrush}" />
+            <ContentPresenter Content="{TemplateBinding Content}"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              Margin="{TemplateBinding SurfacePadding}" />
+          </Grid>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+
+  <Style Selector="controls|GlassPopover">
+    <Setter Property="CornerRadius" Value="18" />
+    <Setter Property="SurfacePadding" Value="18" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border CornerRadius="{TemplateBinding CornerRadius}"
+                Background="{DynamicResource FloatingGlassBrush}"
+                BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
+                BorderThickness="1"
+                BoxShadow="{DynamicResource PopoverShadow}"
+                ClipToBounds="True">
+          <Grid>
+            <Border Height="1"
+                    VerticalAlignment="Top"
+                    Margin="18,0"
+                    IsHitTestVisible="False"
+                    Background="{DynamicResource GlassTopHighlightBrush}" />
+            <ContentPresenter Content="{TemplateBinding Content}"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              Margin="{TemplateBinding SurfacePadding}" />
+          </Grid>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+
+  <Style Selector="controls|NotificationToast">
+    <Setter Property="CornerRadius" Value="14" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border CornerRadius="{TemplateBinding CornerRadius}"
+                Background="{DynamicResource FloatingGlassBrush}"
+                BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
+                BorderThickness="1"
+                BoxShadow="{DynamicResource PopoverShadow}"
+                Padding="14,10">
+          <ContentPresenter Content="{TemplateBinding Content}"
+                            ContentTemplate="{TemplateBinding ContentTemplate}" />
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+
+  <Style Selector="controls|ConnectionBadge">
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border CornerRadius="999"
+                Padding="12,5"
+                Background="{TemplateBinding BadgeBackground}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                BorderThickness="1">
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <controls:StatusIndicator IndicatorBrush="{TemplateBinding IndicatorBrush}" DotSize="7" />
+            <ContentPresenter Content="{TemplateBinding Content}"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              VerticalAlignment="Center" />
+          </StackPanel>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+
+  <Style Selector="controls|EmptyState">
+    <Setter Property="Template">
+      <ControlTemplate>
+        <controls:GlassSurface CornerRadius="20" SurfacePadding="36">
+          <StackPanel Spacing="12" HorizontalAlignment="Center" MaxWidth="420">
+            <Border Width="54" Height="54" CornerRadius="16"
+                    Background="{DynamicResource AccentSoftBrush}"
+                    BorderBrush="{DynamicResource AccentSoftBorderBrush}"
+                    BorderThickness="1"
+                    HorizontalAlignment="Center">
+              <PathIcon Data="{TemplateBinding IconData}" Width="24" Height="24"
+                        Foreground="{DynamicResource AccentPrimaryBrush}" />
+            </Border>
+            <TextBlock Classes="section-title" HorizontalAlignment="Center"
+                       Text="{TemplateBinding Title}" />
+            <TextBlock Classes="muted" HorizontalAlignment="Center"
+                       TextAlignment="Center" TextWrapping="Wrap"
+                       Text="{TemplateBinding Description}" />
+          </StackPanel>
+        </controls:GlassSurface>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+
+  <!-- Recessed Glass Insets & Pills -->
+  <Style Selector="Border.glass-well">
     <Setter Property="Background" Value="{DynamicResource SurfaceSubtleBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="8" />
-    <Setter Property="Padding" Value="14" />
+    <Setter Property="CornerRadius" Value="12" />
+    <Setter Property="Padding" Value="14,12" />
   </Style>
 
   <Style Selector="Border.badge">
@@ -58,105 +267,281 @@
     <Setter Property="Padding" Value="10,4" />
   </Style>
 
-  <!-- Buttons -->
+  <!-- Custom Apple-Inspired Glass Buttons -->
   <Style Selector="Button.primary">
     <Setter Property="Background" Value="{DynamicResource AccentPrimaryBrush}" />
     <Setter Property="Foreground" Value="{DynamicResource TextOnAccentBrush}" />
-    <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="7" />
+    <Setter Property="BorderBrush" Value="#3DFFFFFF" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="10" />
     <Setter Property="Padding" Value="16,9" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="FontSize" Value="13.5" />
     <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="RenderTransform" Value="scale(1)" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.16" />
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.12" Easing="CubicEaseOut" />
+      </Transitions>
+    </Setter>
   </Style>
   <Style Selector="Button.primary:pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource AccentHoverBrush}" />
+  </Style>
+  <Style Selector="Button.primary:pressed">
+    <Setter Property="RenderTransform" Value="scale(0.97)" />
   </Style>
   <Style Selector="Button.primary:pressed /template/ ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource AccentPressedBrush}" />
   </Style>
 
-  <Style Selector="Button.secondary">
+  <Style Selector="Button.glass">
     <Setter Property="Background" Value="{DynamicResource SurfaceSecondaryBrush}" />
     <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource GlassSpecularBorderBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="7" />
+    <Setter Property="CornerRadius" Value="10" />
     <Setter Property="Padding" Value="14,8" />
     <Setter Property="FontWeight" Value="Medium" />
     <Setter Property="FontSize" Value="13" />
     <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="RenderTransform" Value="scale(1)" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.16" />
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.12" Easing="CubicEaseOut" />
+      </Transitions>
+    </Setter>
   </Style>
-  <Style Selector="Button.secondary:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.glass:pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+  </Style>
+  <Style Selector="Button.glass:pressed">
+    <Setter Property="RenderTransform" Value="scale(0.97)" />
+  </Style>
+
+  <Style Selector="Button.glass-icon">
+    <Setter Property="Background" Value="{DynamicResource SurfaceSecondaryBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource GlassSpecularBorderBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="999" />
+    <Setter Property="Width" Value="34" />
+    <Setter Property="Height" Value="34" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="RenderTransform" Value="scale(1)" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.16" />
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.12" Easing="CubicEaseOut" />
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Button.glass-icon:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+  </Style>
+  <Style Selector="Button.glass-icon:pressed">
+    <Setter Property="RenderTransform" Value="scale(0.94)" />
   </Style>
 
   <Style Selector="Button.danger">
     <Setter Property="Background" Value="{DynamicResource DangerBrush}" />
     <Setter Property="Foreground" Value="#FFFFFF" />
-    <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="7" />
+    <Setter Property="BorderBrush" Value="#33FFFFFF" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="10" />
     <Setter Property="Padding" Value="14,8" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="FontSize" Value="13" />
     <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="RenderTransform" Value="scale(1)" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.16" />
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.12" Easing="CubicEaseOut" />
+      </Transitions>
+    </Setter>
   </Style>
   <Style Selector="Button.danger:pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource DangerHoverBrush}" />
+  </Style>
+  <Style Selector="Button.danger:pressed">
+    <Setter Property="RenderTransform" Value="scale(0.97)" />
   </Style>
 
   <Style Selector="Button.subtle">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="CornerRadius" Value="9" />
     <Setter Property="Padding" Value="10,6" />
-    <Setter Property="FontSize" Value="13" />
+    <Setter Property="FontSize" Value="12.5" />
+    <Setter Property="FontWeight" Value="Medium" />
     <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.15" />
+      </Transitions>
+    </Setter>
   </Style>
   <Style Selector="Button.subtle:pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
   </Style>
 
-  <!-- Sidebar Navigation Item -->
+  <!-- Floating HUD Buttons -->
+  <Style Selector="Button.hud-btn">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="9" />
+    <Setter Property="Padding" Value="10,6" />
+    <Setter Property="FontSize" Value="12.5" />
+    <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.15" />
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Button.hud-btn:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+  </Style>
+  <Style Selector="Button.hud-btn.active">
+    <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource AccentPrimaryBrush}" />
+  </Style>
+
+  <Style Selector="Button.hud-danger">
+    <Setter Property="Background" Value="{DynamicResource DangerSoftBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="9" />
+    <Setter Property="Padding" Value="11,6" />
+    <Setter Property="FontSize" Value="12.5" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.15" />
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Button.hud-danger:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource DangerBrush}" />
+    <Setter Property="Foreground" Value="#FFFFFF" />
+  </Style>
+
+  <!-- Floating Sidebar Navigation Pills -->
   <Style Selector="Button.nav-item">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
-    <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="7" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="CornerRadius" Value="10" />
     <Setter Property="Padding" Value="12,9" />
     <Setter Property="HorizontalAlignment" Value="Stretch" />
     <Setter Property="HorizontalContentAlignment" Value="Left" />
     <Setter Property="FontSize" Value="13.5" />
     <Setter Property="FontWeight" Value="Medium" />
     <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.18" />
+        <BrushTransition Property="BorderBrush" Duration="0:0:0.18" />
+      </Transitions>
+    </Setter>
   </Style>
   <Style Selector="Button.nav-item:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+    <Setter Property="Background" Value="{DynamicResource SurfaceSubtleBrush}" />
   </Style>
   <Style Selector="Button.nav-item.active">
     <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentSoftBorderBrush}" />
     <Setter Property="Foreground" Value="{DynamicResource AccentPrimaryBrush}" />
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
 
-  <!-- Input fields -->
-  <Style Selector="TextBox.field">
-    <Setter Property="Background" Value="{DynamicResource SurfacePrimaryBrush}" />
-    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="7" />
-    <Setter Property="Padding" Value="11,9" />
-    <Setter Property="FontSize" Value="13.5" />
+  <!-- Custom Apple Capsule Toggle Switch (GlassToggle) -->
+  <Style Selector="ToggleButton.glass-toggle">
+    <Setter Property="Width" Value="44" />
+    <Setter Property="Height" Value="24" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border x:Name="Track"
+                Width="44"
+                Height="24"
+                CornerRadius="999"
+                Background="{DynamicResource SurfaceSecondaryBrush}"
+                BorderBrush="{DynamicResource BorderStrongBrush}"
+                BorderThickness="1">
+          <Border.Transitions>
+            <Transitions>
+              <BrushTransition Property="Background" Duration="0:0:0.18" />
+            </Transitions>
+          </Border.Transitions>
+          <Ellipse x:Name="Knob"
+                   Width="18"
+                   Height="18"
+                   HorizontalAlignment="Left"
+                   VerticalAlignment="Center"
+                   Margin="2,0"
+                   Fill="#FFFFFF"
+                   RenderTransform="translateX(0px)">
+            <Ellipse.Transitions>
+              <Transitions>
+                <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.18" Easing="CubicEaseOut" />
+              </Transitions>
+            </Ellipse.Transitions>
+          </Ellipse>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="ToggleButton.glass-toggle:checked /template/ Border#Track">
+    <Setter Property="Background" Value="{DynamicResource AccentPrimaryBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentPrimaryBrush}" />
+  </Style>
+  <Style Selector="ToggleButton.glass-toggle:checked /template/ Ellipse#Knob">
+    <Setter Property="RenderTransform" Value="translateX(20px)" />
+  </Style>
+  <Style Selector="ToggleButton.glass-toggle:disabled">
+    <Setter Property="Opacity" Value="0.6" />
   </Style>
 
-  <Style Selector="ComboBox.field">
-    <Setter Property="Background" Value="{DynamicResource SurfacePrimaryBrush}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}" />
+  <!-- Frosted Glass Inputs & Dropdowns -->
+  <Style Selector="TextBox.glass-input">
+    <Setter Property="Background" Value="{DynamicResource SurfaceInputBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="7" />
-    <Setter Property="Padding" Value="10,7" />
-    <Setter Property="MinWidth" Value="210" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="Padding" Value="12,9" />
+    <Setter Property="FontSize" Value="13.5" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="BorderBrush" Duration="0:0:0.16" />
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="TextBox.glass-input:focus /template/ Border#PART_BorderElement">
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentPrimaryBrush}" />
+    <Setter Property="BorderThickness" Value="1.5" />
+  </Style>
+
+  <Style Selector="ComboBox.glass-dropdown">
+    <Setter Property="Background" Value="{DynamicResource SurfaceInputBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="Padding" Value="11,7" />
+    <Setter Property="MinWidth" Value="190" />
   </Style>
 </Styles>
