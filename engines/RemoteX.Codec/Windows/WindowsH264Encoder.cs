@@ -10,7 +10,7 @@ namespace RemoteX.Codec.Windows;
 /// Windows Media Foundation H.264 encoder supporting hardware acceleration (NVENC/QuickSync/AMF via MFT),
 /// D3D11 GPU texture input, automatic software fallback, dynamic bitrate updates, and keyframe forcing.
 /// </summary>
-public sealed class WindowsH264Encoder : IVideoEncoder, IGpuTextureEncoder
+public sealed class WindowsH264Encoder : IVideoEncoder, IGpuTextureEncoder, IConfiguredSizeVideoEncoder, IStandbyVideoEncoder
 {
     private readonly ILogger _logger;
     private readonly Lock _encodeLock = new();
@@ -19,8 +19,10 @@ public sealed class WindowsH264Encoder : IVideoEncoder, IGpuTextureEncoder
     private IntPtr _nativeHandle;
     private bool _disposed;
 
-    private readonly long _startTimestampTicks = Stopwatch.GetTimestamp();
-    private long _lastInputCaptureTicks;
+    private const long WarmupTimestampHns = 1;
+    private bool _primed;
+    private long _startTimestampTicks;
+    private readonly Queue<EncodedVideoPacket> _producedPackets = new();
     private EncodedVideoPacket? _lastProducedPacket;
 
     public WindowsH264Encoder(VideoEncoderConfig configuration, ILogger logger)
@@ -68,6 +70,7 @@ public sealed class WindowsH264Encoder : IVideoEncoder, IGpuTextureEncoder
         _nativeHandle = handle;
         IsHardwareAccelerated = isHardware != 0;
         IsGpuDirectPathActive = isGpuDirect != 0;
+        CanScaleBgra = NativeCodecInterop.SupportsBgraScaling;
 
         int nullIdx = Array.IndexOf(nameBuf, '\0');
         string rawName = nullIdx >= 0 ? new string(nameBuf, 0, nullIdx) : new string(nameBuf);
@@ -90,8 +93,42 @@ public sealed class WindowsH264Encoder : IVideoEncoder, IGpuTextureEncoder
     public bool IsHardwareAccelerated { get; }
     public bool IsGpuDirectPathActive { get; private set; }
     public string AdapterName { get; }
+    public bool CanScaleBgra { get; }
 
-    public unsafe ValueTask<EncodedVideoPacket?> EncodeAsync(ICapturedFrame frame, CancellationToken cancellationToken = default)
+    public unsafe void PrimeForRecovery()
+    {
+        lock (_encodeLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_startTimestampTicks != 0)
+            {
+                return;
+            }
+
+            int stride = checked(Configuration.Width * 4);
+            byte[] neutralFrame = new byte[checked(stride * Configuration.Height)];
+            _startTimestampTicks = Stopwatch.GetTimestamp();
+            _primed = true;
+            fixed (byte* pixels = neutralFrame)
+            {
+                int status = NativeCodecInterop.remotex_encoder_encode_bgra(_nativeHandle,
+                    (IntPtr)pixels, Configuration.Width, Configuration.Height, stride, WarmupTimestampHns);
+                if (status != 0)
+                {
+                    _logger.LogDebug("Recovery encoder priming returned status {Status}", status);
+                }
+            }
+        }
+    }
+
+    public ValueTask<EncodedVideoPacket?> EncodeAsync(ICapturedFrame frame, CancellationToken cancellationToken = default)
+        => EncodeBgraAsync(frame, false, cancellationToken);
+
+    public ValueTask<EncodedVideoPacket?> EncodeAtConfiguredSizeAsync(ICapturedFrame frame, CancellationToken cancellationToken = default)
+        => EncodeBgraAsync(frame, true, cancellationToken);
+
+    private unsafe ValueTask<EncodedVideoPacket?> EncodeBgraAsync(
+        ICapturedFrame frame, bool keepConfiguredSize, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(frame);
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -103,24 +140,20 @@ public sealed class WindowsH264Encoder : IVideoEncoder, IGpuTextureEncoder
             return ValueTask.FromResult<EncodedVideoPacket?>(null);
         }
 
-        long captureTicks = Stopwatch.GetTimestamp();
-        long timestampHns = ComputeMediaFoundationTimestampHns(captureTicks);
-
+        long captureTicks = frame.CaptureTimestampTicks > 0 ? frame.CaptureTimestampTicks : Stopwatch.GetTimestamp();
         lock (_encodeLock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             _lastProducedPacket = null;
-            _lastInputCaptureTicks = captureTicks;
+            long timestampHns = ComputeMediaFoundationTimestampHns(captureTicks);
 
             fixed (byte* ptr = span)
             {
-                int status = NativeCodecInterop.remotex_encoder_encode_bgra(
-                    _nativeHandle,
-                    (IntPtr)ptr,
-                    frame.Width,
-                    frame.Height,
-                    frame.Stride,
-                    timestampHns);
+                int status = keepConfiguredSize
+                    ? NativeCodecInterop.remotex_encoder_encode_bgra_scaled(
+                        _nativeHandle, (IntPtr)ptr, frame.Width, frame.Height, frame.Stride, timestampHns)
+                    : NativeCodecInterop.remotex_encoder_encode_bgra(
+                        _nativeHandle, (IntPtr)ptr, frame.Width, frame.Height, frame.Stride, timestampHns);
 
                 if (status != 0)
                 {
@@ -129,12 +162,12 @@ public sealed class WindowsH264Encoder : IVideoEncoder, IGpuTextureEncoder
                 }
             }
 
-            if (frame.Width != Configuration.Width || frame.Height != Configuration.Height)
+            if (!keepConfiguredSize && (frame.Width != Configuration.Width || frame.Height != Configuration.Height))
             {
                 Configuration = Configuration with { Width = frame.Width, Height = frame.Height };
             }
 
-            return ValueTask.FromResult(_lastProducedPacket);
+            return ReadProducedPacket();
         }
     }
 
@@ -149,13 +182,11 @@ public sealed class WindowsH264Encoder : IVideoEncoder, IGpuTextureEncoder
         ObjectDisposedException.ThrowIf(_disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
 
-        long timestampHns = ComputeMediaFoundationTimestampHns(captureTimestampTicks);
-
         lock (_encodeLock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             _lastProducedPacket = null;
-            _lastInputCaptureTicks = captureTimestampTicks;
+            long timestampHns = ComputeMediaFoundationTimestampHns(captureTimestampTicks);
 
             int status = NativeCodecInterop.remotex_encoder_encode_d3d11(
                 _nativeHandle,
@@ -171,7 +202,7 @@ public sealed class WindowsH264Encoder : IVideoEncoder, IGpuTextureEncoder
                 return ValueTask.FromResult<EncodedVideoPacket?>(null);
             }
 
-            return ValueTask.FromResult(_lastProducedPacket);
+            return ReadProducedPacket();
         }
     }
 
@@ -190,8 +221,20 @@ public sealed class WindowsH264Encoder : IVideoEncoder, IGpuTextureEncoder
                 return;
             }
 
-            Configuration = Configuration with { TargetBitrateKbps = clamped };
-            NativeCodecInterop.remotex_encoder_update_bitrate(_nativeHandle, clamped);
+            if (clamped == Configuration.TargetBitrateKbps)
+            {
+                return;
+            }
+            int status = NativeCodecInterop.remotex_encoder_update_bitrate(_nativeHandle, clamped);
+            if (status == 0)
+            {
+                Configuration = Configuration with { TargetBitrateKbps = clamped };
+            }
+            else
+            {
+                _logger.LogDebug("Encoder {Adapter} declined bitrate update to {Bitrate} kbps (status {Status}).",
+                    AdapterName, clamped, status);
+            }
         }
     }
 
@@ -215,8 +258,24 @@ public sealed class WindowsH264Encoder : IVideoEncoder, IGpuTextureEncoder
 
     private long ComputeMediaFoundationTimestampHns(long currentTicks)
     {
+        if (_startTimestampTicks == 0)
+        {
+            _startTimestampTicks = currentTicks;
+        }
         long elapsed = Math.Max(0, currentTicks - _startTimestampTicks);
         return (long)((double)elapsed * 10_000_000.0 / Stopwatch.Frequency);
+    }
+
+    private ValueTask<EncodedVideoPacket?> ReadProducedPacket()
+    {
+        if (_lastProducedPacket is { } packet)
+        {
+            _producedPackets.Enqueue(packet);
+            _lastProducedPacket = null;
+        }
+
+        _producedPackets.TryDequeue(out EncodedVideoPacket? produced);
+        return ValueTask.FromResult(produced);
     }
 
     private static long HnsToRtp90Khz(long timestampHns)
@@ -242,6 +301,12 @@ public sealed class WindowsH264Encoder : IVideoEncoder, IGpuTextureEncoder
             return;
         }
 
+        if (encoder._primed && timestampHns == WarmupTimestampHns)
+        {
+            // This sample only starts the MFT pipeline. It must never become a transmitted frame.
+            return;
+        }
+
         byte[] copy = new byte[byteLength];
         Marshal.Copy(h264AnnexBData, copy, 0, byteLength);
 
@@ -255,10 +320,10 @@ public sealed class WindowsH264Encoder : IVideoEncoder, IGpuTextureEncoder
             HnsToRtp90Khz(timestampHns),
             isKeyFrame != 0,
             VideoCodecKind.H264,
-            encoder._lastInputCaptureTicks);
+            encoder._startTimestampTicks + (long)(timestampHns * (Stopwatch.Frequency / 10_000_000.0)));
 
-        // If an MFT emits multiple NAL segments per input frame, concatenate or keep latest complete frame
-        if (encoder._lastProducedPacket is { } existing)
+        // An asynchronous MFT can deliver several frames on one input call. Merge only the same sample.
+        if (encoder._lastProducedPacket is { } existing && existing.CaptureTimestampTicks == packet.CaptureTimestampTicks)
         {
             byte[] combined = new byte[existing.Payload.Length + copy.Length];
             existing.Payload.Span.CopyTo(combined);
@@ -271,6 +336,10 @@ public sealed class WindowsH264Encoder : IVideoEncoder, IGpuTextureEncoder
         }
         else
         {
+            if (encoder._lastProducedPacket is { } completed)
+            {
+                encoder._producedPackets.Enqueue(completed);
+            }
             encoder._lastProducedPacket = packet;
         }
     }
@@ -285,6 +354,8 @@ public sealed class WindowsH264Encoder : IVideoEncoder, IGpuTextureEncoder
             }
 
             _disposed = true;
+            _producedPackets.Clear();
+            _lastProducedPacket = null;
             if (_nativeHandle != IntPtr.Zero)
             {
                 NativeCodecInterop.remotex_encoder_destroy(_nativeHandle);

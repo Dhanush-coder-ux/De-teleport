@@ -20,6 +20,9 @@ public sealed class WindowsH264Decoder : IVideoDecoder
     private bool _disposed;
 
     private PooledDecodedFrame? _lastDecodedFrame;
+    private readonly SortedDictionary<long, long> _receivedBySampleTime = new();
+    private uint? _lastRtpTimestamp;
+    private long _elapsedRtpTicks;
 
     public WindowsH264Decoder(bool preferHardwareAcceleration, ILogger logger)
     {
@@ -79,11 +82,25 @@ public sealed class WindowsH264Decoder : IVideoDecoder
             return ValueTask.FromResult<ICapturedFrame?>(null);
         }
 
-        long timestampHns = (long)((double)packet.TimestampRtp * 10_000_000.0 / 90_000.0);
-
         lock (_decodeLock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            uint rtpTimestamp = unchecked((uint)packet.TimestampRtp);
+            if (_lastRtpTimestamp is uint previousRtp)
+            {
+                _elapsedRtpTicks += Math.Max(1, unchecked((int)(rtpTimestamp - previousRtp)));
+            }
+            _lastRtpTimestamp = rtpTimestamp;
+            long timestampHns = _elapsedRtpTicks * 1000 / 9;
+            if (packet.ReceivedTimestampTicks > 0)
+            {
+                if (_receivedBySampleTime.Count >= 64)
+                {
+                    _receivedBySampleTime.Remove(_receivedBySampleTime.First().Key);
+                }
+                _receivedBySampleTime[timestampHns] = packet.ReceivedTimestampTicks;
+            }
+
             _lastDecodedFrame?.Dispose();
             _lastDecodedFrame = null;
 
@@ -98,6 +115,7 @@ public sealed class WindowsH264Decoder : IVideoDecoder
 
                 if (status != 0)
                 {
+                    _receivedBySampleTime.Remove(timestampHns);
                     _logger.LogWarning("Native H.264 decode returned status {Status}; awaiting next keyframe.", status);
                     _lastDecodedFrame?.Dispose();
                     _lastDecodedFrame = null;
@@ -131,13 +149,15 @@ public sealed class WindowsH264Decoder : IVideoDecoder
             return;
         }
 
+        decoder._receivedBySampleTime.Remove(timestampHns, out long receivedAt);
         decoder._lastDecodedFrame?.Dispose();
         decoder._lastDecodedFrame = PooledDecodedFrame.CopyFromNative(
             bgraData,
             width,
             height,
             stride,
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow,
+            receivedAt);
     }
 
     public ValueTask DisposeAsync()
@@ -150,6 +170,7 @@ public sealed class WindowsH264Decoder : IVideoDecoder
             }
 
             _disposed = true;
+            _receivedBySampleTime.Clear();
             _lastDecodedFrame?.Dispose();
             _lastDecodedFrame = null;
 

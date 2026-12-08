@@ -17,7 +17,8 @@ public sealed class PooledDecodedFrame : ICapturedFrame
         int width,
         int height,
         int stride,
-        DateTimeOffset capturedAtUtc)
+        DateTimeOffset capturedAtUtc,
+        long receivedTimestampTicks)
     {
         _buffer = buffer;
         _length = length;
@@ -26,6 +27,7 @@ public sealed class PooledDecodedFrame : ICapturedFrame
         Stride = stride;
         PixelFormat = FramePixelFormat.Bgra32;
         CapturedAtUtc = capturedAtUtc;
+        ReceivedTimestampTicks = receivedTimestampTicks;
     }
 
     public int Width { get; }
@@ -33,6 +35,7 @@ public sealed class PooledDecodedFrame : ICapturedFrame
     public int Stride { get; }
     public FramePixelFormat PixelFormat { get; }
     public DateTimeOffset CapturedAtUtc { get; }
+    public long ReceivedTimestampTicks { get; }
 
     public ReadOnlyMemory<byte> PlaneData
     {
@@ -53,7 +56,8 @@ public sealed class PooledDecodedFrame : ICapturedFrame
         int width,
         int height,
         int nativeStride,
-        DateTimeOffset timestampUtc)
+        DateTimeOffset timestampUtc,
+        long receivedTimestampTicks = 0)
     {
         int tightStride = checked(width * 4);
         int totalBytes = checked(tightStride * height);
@@ -81,7 +85,7 @@ public sealed class PooledDecodedFrame : ICapturedFrame
                 }
             }
 
-            return new PooledDecodedFrame(buffer, totalBytes, width, height, tightStride, timestampUtc);
+            return new PooledDecodedFrame(buffer, totalBytes, width, height, tightStride, timestampUtc, receivedTimestampTicks);
         }
         catch
         {

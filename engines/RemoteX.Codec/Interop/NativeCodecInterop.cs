@@ -95,6 +95,19 @@ internal static class NativeCodecInterop
         int stride,
         long timestampHns);
 
+    internal static bool SupportsBgraScaling => NativeLibrary.TryGetExport(
+        ResolveNativeLibrary(LibraryName, typeof(NativeCodecInterop).Assembly, null),
+        nameof(remotex_encoder_encode_bgra_scaled), out _);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.StdCall)]
+    internal static extern int remotex_encoder_encode_bgra_scaled(
+        IntPtr encoderHandle,
+        IntPtr bgraData,
+        int width,
+        int height,
+        int stride,
+        long timestampHns);
+
     [DllImport(LibraryName, CallingConvention = CallingConvention.StdCall)]
     internal static extern int remotex_encoder_encode_d3d11(
         IntPtr encoderHandle,

@@ -7,3 +7,10 @@ D:\Remote-Pc\apps\desktop\RemoteX.Desktop\bin\Debug\net10.0\RemoteX.Desktop.exe
  dotnet publish apps/desktop/RemoteX.Desktop/RemoteX.Desktop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false
 
  & 'D:\Remote-Pc\apps\desktop\RemoteX.Desktop\bin\Release\net10.0\RemoteX.Desktop.exe'
+
+
+
+ Siva Lap
+
+ $env:DOTNET_ROOT = "C:\Users\Sivarajan\.dotnet"
+S:\DTele\De-teleport\apps\desktop\RemoteX.Desktop\bin\Debug\net10.0\RemoteX.Desktop.exe

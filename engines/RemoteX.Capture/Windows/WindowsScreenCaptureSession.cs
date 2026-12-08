@@ -260,7 +260,7 @@ public sealed class WindowsScreenCaptureSession : IScreenCaptureSession, IGpuFra
                 ? "DXGI Desktop Duplication"
                 : "Windows Graphics Capture";
 
-            long managedTimestamp = Stopwatch.GetTimestamp();
+            long managedTimestamp = qpcTimestamp > 0 ? qpcTimestamp : Stopwatch.GetTimestamp();
             PooledCapturedFrame frame = PooledCapturedFrame.CopyFromNative(
                 bgraData,
                 width,
@@ -312,7 +312,7 @@ public sealed class WindowsScreenCaptureSession : IScreenCaptureSession, IGpuFra
         try
         {
             session._tracker.RecordFrameCaptured();
-            long timestampTicks = Stopwatch.GetTimestamp();
+            long timestampTicks = qpcTimestamp > 0 ? qpcTimestamp : Stopwatch.GetTimestamp();
             consumer(d3d11Device, d3d11Texture2D, width, height, timestampTicks);
             session._tracker.RecordFrameDelivered(timestampTicks, Stopwatch.GetTimestamp());
         }

@@ -50,7 +50,7 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     private ISignalingChannel? _lanSignaling;
     private StreamingSessionCoordinator? _streamingCoordinator;
 
-    private sealed record PendingRenderFrame(byte[] Buffer, int Width, int Height, int Stride);
+    private sealed record PendingRenderFrame(byte[] Buffer, int Width, int Height, int Stride, long ReceivedTimestampTicks);
 
     // Lock-free single-slot pooled handoff + double-buffered WriteableBitmap so Skia never reads while we blit
     private PendingRenderFrame? _pendingRenderFrame;
@@ -58,9 +58,6 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     private WriteableBitmap? _bitmapSlotB;
     private bool _useSlotBNext;
     private int _renderScheduled;
-    private long _renderFrameCountWindow;
-    private long _renderWindowStartTicks = Stopwatch.GetTimestamp();
-    private double _rollingRenderFps;
     private double _rollingRenderMs;
     private long _renderDroppedFrames;
 
@@ -246,6 +243,10 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
 
     private bool _suppressMonitorSelectionSync;
     private string _syncedActiveMonitorId = string.Empty;
+    private int _webrtcRecoveryAttempts;
+    private bool _isRecoveringWebRtc;
+    private int _isDisconnecting;
+    private CancellationTokenSource? _sessionLifecycleCts;
 
     public event EventHandler<RemoteControlRequestViewModel?>? HostControlPromptChanged;
     public event EventHandler<bool>? HostControlActiveChanged;
@@ -411,6 +412,13 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
         await StopStreamingAsync();
         await StopCaptureAsync();
 
+        _sessionLifecycleCts?.Cancel();
+        _sessionLifecycleCts?.Dispose();
+        _sessionLifecycleCts = new CancellationTokenSource();
+        _webrtcRecoveryAttempts = 0;
+        _isRecoveringWebRtc = false;
+        Interlocked.Exchange(ref _isDisconnecting, 0);
+
         _lanSignaling = signaling;
         _lanSignaling.RemoteDisconnected += OnRemoteSignalingDisconnected;
 
@@ -448,6 +456,11 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
 
     public void DetachSession()
     {
+        _sessionLifecycleCts?.Cancel();
+        _sessionLifecycleCts?.Dispose();
+        _sessionLifecycleCts = null;
+        _isRecoveringWebRtc = false;
+
         _session = null;
         HasActiveRemoteSession = false;
         HasStreamingChannel = false;
@@ -531,7 +544,7 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
             FpsIndicator = "0.0 FPS";
             BitrateIndicator = "0 kbps";
             PacketLossIndicator = "0.0%";
-            RttIndicator = "0 ms";
+            RttIndicator = "—";
             JitterIndicator = "0.0 ms";
             ConnectionTypeIndicator = "Pending";
             QualityIndicator = IsMockSession
@@ -610,7 +623,8 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
                     iceServers,
                     maxClipboardTextBytes: settings.MaxClipboardTextKb * 1024,
                     maxFileTransferBytes: settings.MaxFileTransferSizeMb * 1024L * 1024L,
-                    fileTransferStagingRoot: stagingRoot);
+                    fileTransferStagingRoot: stagingRoot,
+                    requestedQuality: (SelectedResolution, SelectedFrameRate, SelectedQualityPreset));
             }
 
             IsStreaming = true;
@@ -701,14 +715,39 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     {
         Dispatcher.UIThread.Post(() =>
         {
-            StatusLabel = $"WebRTC: {state}";
-            if (state == WebRtcConnectionState.Failed)
+            if (!ReferenceEquals(sender, _streamingCoordinator))
             {
-                CaptureStatusText = "WebRTC ICE/DTLS connection failed (check STUN/TURN or firewall).";
-                _toastAction("WebRTC connection failed.", true);
+                return;
+            }
+
+            StatusLabel = state switch
+            {
+                WebRtcConnectionState.Disconnected => "WebRTC: Reconnecting...",
+                WebRtcConnectionState.Failed => "WebRTC: Connection Lost",
+                _ => $"WebRTC: {state}"
+            };
+
+            if (state == WebRtcConnectionState.Disconnected)
+            {
+                CaptureStatusText = "Slow or unstable connection — attempting ICE recovery...";
+            }
+            else if (state == WebRtcConnectionState.Failed)
+            {
+                if (IsStreaming && !IsMockSession && _lanSignaling is not null && _session is not null &&
+                    _webrtcRecoveryAttempts < 2 && !_isRecoveringWebRtc)
+                {
+                    _ = TryRecoverWebRtcSessionAsync(sender as StreamingSessionCoordinator);
+                }
+                else
+                {
+                    CaptureStatusText = "WebRTC ICE/DTLS connection failed (check STUN/TURN or firewall).";
+                    _toastAction("WebRTC connection failed.", true);
+                }
             }
             else if (state == WebRtcConnectionState.Connected)
             {
+                _webrtcRecoveryAttempts = 0;
+                _isRecoveringWebRtc = false;
                 CaptureStatusText = _session?.Direction == ConnectionDirection.Incoming
                     ? "Streaming live desktop via WebRTC DTLS-SRTP"
                     : "Receiving live remote H.264 stream";
@@ -716,16 +755,68 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
         });
     }
 
+    private async Task TryRecoverWebRtcSessionAsync(StreamingSessionCoordinator? failedCoordinator)
+    {
+        if (failedCoordinator is null || _isRecoveringWebRtc || _session is null || _lanSignaling is null)
+        {
+            return;
+        }
+
+        _isRecoveringWebRtc = true;
+        int attempt = ++_webrtcRecoveryAttempts;
+        CancellationToken ct = _sessionLifecycleCts?.Token ?? CancellationToken.None;
+        try
+        {
+            CaptureStatusText = $"Connection lost on slow network — reconnecting (attempt {attempt}/2)...";
+            _toastAction($"WebRTC connection interrupted — reconnecting ({attempt}/2)...", false);
+
+            await Task.Delay(TimeSpan.FromSeconds(2), ct).ConfigureAwait(true);
+
+            if (ct.IsCancellationRequested ||
+                !ReferenceEquals(_streamingCoordinator, failedCoordinator) ||
+                failedCoordinator.IsPeerConnected ||
+                _session is null ||
+                _lanSignaling is null)
+            {
+                return;
+            }
+
+            _logger.LogInformation("Attempting automatic WebRTC session recovery (attempt {Attempt}/2).", attempt);
+            await StopStreamingAsync();
+            await StartStreamingAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected when session is closed or detached
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Automatic WebRTC session recovery failed on attempt {Attempt}.", attempt);
+            CaptureStatusText = "WebRTC ICE/DTLS connection failed (check STUN/TURN or firewall).";
+            _toastAction("WebRTC reconnection failed.", true);
+        }
+        finally
+        {
+            _isRecoveringWebRtc = false;
+        }
+    }
+
     private void OnStreamingTelemetryUpdated(object? sender, StreamingTelemetrySnapshot snap)
     {
         Dispatcher.UIThread.Post(() =>
         {
             ResolutionIndicator = snap.Width > 0 ? $"{snap.Width}×{snap.Height}" : "Negotiating...";
-            FpsIndicator = $"{snap.ActualFps:F1} FPS";
-            BitrateIndicator = $"{snap.BitrateKbps} kbps";
-            PacketLossIndicator = $"{snap.PacketLossPercent:F1}%";
-            RttIndicator = $"{snap.RoundTripTimeMs:F0} ms";
-            JitterIndicator = $"{snap.JitterMs:F1} ms";
+            FpsIndicator = IsHostSession
+                ? $"{snap.EncoderFps:F1} FPS encoded"
+                : $"{snap.RenderFps:F1} FPS rendered";
+            BitrateIndicator = IsHostSession
+                ? $"{snap.BitrateKbps} kbps sent"
+                : $"{snap.ReceivedRtpKbps} kbps RTP in";
+            PacketLossIndicator = snap.HasVideoReceptionReport && (IsHostSession || snap.ReceivedRtpKbps > 0)
+                ? $"{snap.PacketLossPercent:F1}%"
+                : "—";
+            RttIndicator = snap.RoundTripTimeMs > 0 ? $"{snap.RoundTripTimeMs:F1} ms (control)" : "—";
+            JitterIndicator = snap.HasRtpJitter ? $"{snap.JitterMs:F1} ms" : "—";
             ConnectionTypeIndicator = snap.ConnectionState == WebRtcConnectionState.Connected
                 ? (snap.IsTurnRelayActive ? "TURN Relay" : "Direct")
                 : snap.ConnectionState.ToString();
@@ -735,10 +826,11 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
             string setupSuffix = snap.ConnectionEstablishmentMs > 0 ? $" · Setup {snap.ConnectionEstablishmentMs:F0}ms" : string.Empty;
             QualityIndicator = $"{mode} · {routeLabel}";
             CapturePerformanceDetail =
-                $"Codec: {snap.CodecAdapterName} · ICE: {snap.IceConnectionState}/{snap.IceGatheringState}{setupSuffix} · E2E: {snap.EndToEndLatencyMs:F1} ms · Jit: {snap.JitterMs:F1} ms";
+                $"Codec: {snap.CodecAdapterName} · ICE: {snap.IceConnectionState}/{snap.IceGatheringState}{setupSuffix}";
+            string receiveToRender = snap.ReceiveToRenderMs > 0 ? $"{snap.ReceiveToRenderMs:F1} ms" : "—";
             StageDiagnosticsDetail = IsHostSession
-                ? $"Cap {snap.CaptureFps:F1} · Enc {snap.EncoderFps:F1} ({snap.EncodeMs:F1}ms) · RTP↑ {snap.RtpSendFps:F1} · Q {snap.QueueDepth} · Drop C:{snap.CaptureDropped}/E:{snap.EncoderDropped} · C→E {snap.CaptureToEncodeMs:F1}ms"
-                : $"RTP↓ {snap.RtpReceiveFps:F1} · Dec {snap.DecoderFps:F1} ({snap.DecodeMs:F1}ms) · Ren {snap.RenderFps:F1} ({snap.RenderMs:F1}ms) · Q {snap.QueueDepth} · Drop T:{snap.TransportDropped}/D:{snap.DecoderDropped}/R:{snap.RenderDropped}";
+                ? $"Source {snap.SourceWidth}×{snap.SourceHeight} · Cap {snap.CaptureFps:F1} · Enc {snap.EncoderInputFps:F1} in / {snap.EncoderFps:F1} out ({snap.EncodeMs:F1} ms) · RTP↑ {snap.RtpSendFps:F1} · Q {snap.QueueDepth}/{snap.SendQueueDepth} · Encoder {snap.EncoderConfiguredKbps}/{snap.EncoderTargetKbps} kbps · Limit {snap.ActiveTargetFps} FPS"
+                : $"RTP↓ {snap.RtpReceiveFps:F1} · Dec {snap.DecoderFps:F1} · Render {snap.RenderFps:F1} ({PreviewPixelWidth}×{PreviewPixelHeight}) · Receive to bitmap {receiveToRender} · Decode Q {snap.QueueDepth} · RTP gaps {snap.PacketGaps} · Drops D:{snap.DecoderDropped}/R:{snap.RenderDropped}";
 
             if (_streamingCoordinator is { } coord)
             {
@@ -1574,9 +1666,60 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     {
         Dispatcher.UIThread.Post(async () =>
         {
-            _toastAction(reason, false);
-            await DisconnectAsync();
+            if (_session is null || Volatile.Read(ref _isDisconnecting) != 0)
+            {
+                return;
+            }
+
+            if (!IsExplicitUserDisconnectReason(reason) && _streamingCoordinator is { IsPeerConnected: true })
+            {
+                CancellationToken ct = _sessionLifecycleCts?.Token ?? CancellationToken.None;
+                try
+                {
+                    for (int i = 0; i < 8; i++)
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(500), ct).ConfigureAwait(true);
+                        if (_session is null || Volatile.Read(ref _isDisconnecting) != 0)
+                        {
+                            return;
+                        }
+                        if (_streamingCoordinator is not { IsPeerConnected: true })
+                        {
+                            break;
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                if (_streamingCoordinator is { IsPeerConnected: true })
+                {
+                    _logger.LogInformation("Ignored transient remote signaling disconnect ({Reason}) while WebRTC media remains connected.", reason);
+                    _toastAction("Signaling interrupted — keeping active WebRTC session.", false);
+                    return;
+                }
+            }
+
+            string message = string.IsNullOrWhiteSpace(reason) ? "Remote WebRTC session disconnected." : reason;
+            await DisconnectCoreAsync(message);
         });
+    }
+
+    private static bool IsExplicitUserDisconnectReason(string? reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            return false;
+        }
+
+        return reason.Contains("user", StringComparison.OrdinalIgnoreCase) ||
+               reason.Contains("viewer", StringComparison.OrdinalIgnoreCase) ||
+               reason.Contains("host", StringComparison.OrdinalIgnoreCase) ||
+               reason.Contains("cancel", StringComparison.OrdinalIgnoreCase) ||
+               reason.Contains("reject", StringComparison.OrdinalIgnoreCase) ||
+               reason.Contains("shutting down", StringComparison.OrdinalIgnoreCase);
     }
 
     [RelayCommand]
@@ -1694,7 +1837,7 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
         byte[] pooled = ArrayPool<byte>.Shared.Rent(requiredBytes);
         src[..requiredBytes].CopyTo(pooled);
 
-        var nextFrame = new PendingRenderFrame(pooled, frame.Width, frame.Height, frame.Stride);
+        var nextFrame = new PendingRenderFrame(pooled, frame.Width, frame.Height, frame.Stride, frame.ReceivedTimestampTicks);
         PendingRenderFrame? replaced = Interlocked.Exchange(ref _pendingRenderFrame, nextFrame);
         if (replaced is not null)
         {
@@ -1773,19 +1916,9 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
             long nowTicks = Stopwatch.GetTimestamp();
             double renderMs = Stopwatch.GetElapsedTime(renderStart, nowTicks).TotalMilliseconds;
             _rollingRenderMs = _rollingRenderMs <= 0 ? renderMs : (_rollingRenderMs * 0.8) + (renderMs * 0.2);
-            _renderFrameCountWindow++;
-            double windowSec = Stopwatch.GetElapsedTime(_renderWindowStartTicks, nowTicks).TotalSeconds;
-            if (windowSec >= 0.5)
-            {
-                _rollingRenderFps = _renderFrameCountWindow / windowSec;
-                _renderFrameCountWindow = 0;
-                _renderWindowStartTicks = nowTicks;
-            }
-
-            _streamingCoordinator?.RecordRenderMetrics(
-                _rollingRenderFps,
+            _streamingCoordinator?.RecordRenderedFrame(
                 _rollingRenderMs,
-                Interlocked.Read(ref _renderDroppedFrames));
+                Interlocked.Read(ref _renderDroppedFrames), frame.ReceivedTimestampTicks);
 
             // If a newer frame arrived while we blitted this one, schedule one immediate follow-up render
             if (Volatile.Read(ref _pendingRenderFrame) is not null &&
@@ -1969,48 +2102,67 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private async Task DisconnectAsync()
+    private Task DisconnectAsync()
+        => DisconnectCoreAsync(null);
+
+    private async Task DisconnectCoreAsync(string? disconnectNotice)
     {
-        await StopStreamingAsync();
-        await StopCaptureAsync();
-
-        if (_lanSignaling is not null)
-        {
-            _lanSignaling.RemoteDisconnected -= OnRemoteSignalingDisconnected;
-            await _lanSignaling.SendSessionEndAsync("Session disconnected by user.");
-            await _lanSignaling.DisposeAsync();
-            _lanSignaling = null;
-        }
-
-        if (_session is null)
+        if (Interlocked.Exchange(ref _isDisconnecting, 1) != 0)
         {
             return;
         }
 
-        if (_requestService.ActiveSession is not null)
+        try
         {
-            var result = await _requestService.DisconnectActiveSessionAsync("Disconnected from session viewer.");
-            if (result.IsFailure)
+            _sessionLifecycleCts?.Cancel();
+            await StopStreamingAsync();
+            await StopCaptureAsync();
+
+            if (_lanSignaling is not null)
             {
-                _toastAction(result.Error!.DisplayMessage, true);
+                _lanSignaling.RemoteDisconnected -= OnRemoteSignalingDisconnected;
+                if (disconnectNotice is null)
+                {
+                    await _lanSignaling.SendSessionEndAsync("Session disconnected by user.");
+                }
+                await _lanSignaling.DisposeAsync();
+                _lanSignaling = null;
+            }
+
+            if (_session is null)
+            {
+                return;
+            }
+
+            if (_requestService.ActiveSession is not null)
+            {
+                var result = await _requestService.DisconnectActiveSessionAsync(disconnectNotice ?? "Disconnected from session viewer.");
+                if (result.IsFailure)
+                {
+                    _toastAction(result.Error!.DisplayMessage, true);
+                }
+                else
+                {
+                    _toastAction(disconnectNotice ?? "Remote session disconnected.", false);
+                }
             }
             else
             {
-                _toastAction("Remote session disconnected.", false);
+                // Viewer LAN session managed outside local incoming RequestService
+                if (_stateService.CanTransitionTo(ConnectionState.Disconnecting))
+                {
+                    _stateService.TransitionTo(ConnectionState.Disconnecting, "Disconnecting LAN viewer session");
+                    _stateService.TransitionTo(ConnectionState.Online, "LAN viewer session ended");
+                }
+
+                DetachSession();
+                LanViewerSessionDisconnected?.Invoke(this, EventArgs.Empty);
+                _toastAction(disconnectNotice ?? "Remote WebRTC session disconnected.", false);
             }
         }
-        else
+        finally
         {
-            // Viewer LAN session managed outside local incoming RequestService
-            if (_stateService.CanTransitionTo(ConnectionState.Disconnecting))
-            {
-                _stateService.TransitionTo(ConnectionState.Disconnecting, "Disconnecting LAN viewer session");
-                _stateService.TransitionTo(ConnectionState.Online, "LAN viewer session ended");
-            }
-
-            DetachSession();
-            LanViewerSessionDisconnected?.Invoke(this, EventArgs.Empty);
-            _toastAction("Remote WebRTC session disconnected.", false);
+            Interlocked.Exchange(ref _isDisconnecting, 0);
         }
     }
 }

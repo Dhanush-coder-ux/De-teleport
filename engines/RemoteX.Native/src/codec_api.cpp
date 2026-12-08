@@ -10,7 +10,7 @@ namespace remotex::native
         virtual bool IsHardware() const noexcept = 0;
         virtual bool IsGpuDirectCapable() const noexcept = 0;
         virtual const std::wstring& AdapterName() const noexcept = 0;
-        virtual int32_t EncodeBgra(const uint8_t* bgraData, int32_t width, int32_t height, int32_t stride, int64_t timestampHns) = 0;
+        virtual int32_t EncodeBgra(const uint8_t* bgraData, int32_t width, int32_t height, int32_t stride, int64_t timestampHns, bool keepConfiguredSize) = 0;
         virtual int32_t EncodeGpu(ID3D11Device* srcDevice, ID3D11Texture2D* srcTexture, int32_t width, int32_t height, int64_t timestampHns) = 0;
         virtual int32_t UpdateBitrate(int32_t bitrateKbps) = 0;
         virtual int32_t RequestKeyFrame() = 0;
@@ -195,7 +195,19 @@ extern "C" REMOTEX_API int32_t REMOTEX_CALL remotex_encoder_encode_bgra(
     {
         return REMOTEX_ERR_INVALID_ARG;
     }
-    return enc->EncodeBgra(bgraData, width, height, stride, timestampHns);
+    return enc->EncodeBgra(bgraData, width, height, stride, timestampHns, false);
+}
+
+extern "C" REMOTEX_API int32_t REMOTEX_CALL remotex_encoder_encode_bgra_scaled(
+    void* encoderHandle,
+    const uint8_t* bgraData,
+    int32_t width,
+    int32_t height,
+    int32_t stride,
+    int64_t timestampHns)
+{
+    auto* enc = static_cast<remotex::native::IMfEncoderInstance*>(encoderHandle);
+    return enc ? enc->EncodeBgra(bgraData, width, height, stride, timestampHns, true) : REMOTEX_ERR_INVALID_ARG;
 }
 
 extern "C" REMOTEX_API int32_t REMOTEX_CALL remotex_encoder_encode_d3d11(

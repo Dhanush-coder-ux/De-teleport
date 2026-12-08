@@ -44,14 +44,25 @@ public sealed class StreamingUnitTests
         Assert.Equal(30, severe.TargetFps);
 
         int reduced = severe.TargetBitrateKbps;
-        var healthy = abr.Evaluate(new WebRtcPeerStatistics(
+        var healthyStats = new WebRtcPeerStatistics(
             RoundTripTimeMs: 18,
             PacketLossPercent: 0.0,
             VideoBitrateKbps: reduced,
             DecodedFps: 60,
-            SelectedCandidatePairType: "host"));
+            SelectedCandidatePairType: "host");
+        var healthy = abr.Evaluate(new AbrTelemetryInput(healthyStats, DecoderFps: 30, EncoderFps: 30));
 
         Assert.True(healthy.TargetBitrateKbps > reduced);
+        Assert.Equal(30, healthy.TargetFps);
+        for (int i = 0; i < 3; i++)
+        {
+            healthy = abr.Evaluate(new AbrTelemetryInput(healthyStats, DecoderFps: 30, EncoderFps: 30));
+        }
+        Assert.Equal(45, healthy.TargetFps);
+        for (int i = 0; i < 4; i++)
+        {
+            healthy = abr.Evaluate(new AbrTelemetryInput(healthyStats, DecoderFps: 45, EncoderFps: 45));
+        }
         Assert.Equal(60, healthy.TargetFps);
     }
 
@@ -68,6 +79,7 @@ public sealed class StreamingUnitTests
 
     [Theory]
     [InlineData(1920, 1080, PreferredResolution.Hd720p, 1280, 720)]
+    [InlineData(1728, 1080, PreferredResolution.Hd720p, 1152, 720)]
     [InlineData(1920, 1080, PreferredResolution.Fhd1080p, 1920, 1080)]
     [InlineData(2560, 1440, PreferredResolution.Fhd1080p, 1920, 1080)]
     [InlineData(2560, 1440, PreferredResolution.Hd720p, 1280, 720)]
@@ -160,6 +172,108 @@ public sealed class StreamingUnitTests
     }
 
     [Fact]
+    public void AdaptiveBitrateController_SustainedCongestionFallsBelow720pAndRecoversGradually()
+    {
+        var abr = new AdaptiveBitrateController(
+            PreferredResolution.Hd720p, PreferredFrameRate.Fps30, VideoQualityPreset.LowBandwidth);
+        var constrained = new WebRtcPeerStatistics(100, 8, 290, 15, "srflx");
+        AdaptiveBitrateDecision decision = abr.Evaluate(constrained);
+        for (int i = 0; i < 10; i++)
+        {
+            decision = abr.Evaluate(constrained);
+        }
+        Assert.Equal(250, decision.TargetBitrateKbps);
+        Assert.Equal(15, decision.TargetFps);
+        Assert.Equal(0.5, decision.ResolutionScaleFactor);
+
+        var healthy = constrained with { RoundTripTimeMs = 25, PacketLossPercent = 0, VideoBitrateKbps = 240 };
+        decision = abr.Evaluate(healthy);
+        Assert.Equal(15, decision.TargetFps);
+        for (int i = 0; i < 30; i++)
+        {
+            decision = abr.Evaluate(healthy);
+        }
+        Assert.Equal(30, decision.TargetFps);
+        Assert.Equal(1, decision.ResolutionScaleFactor);
+    }
+
+    [Fact]
+    public void AdaptiveBitrateController_UsesDeliveryRateForFastFallbackDuringHeavyLoss()
+    {
+        var abr = new AdaptiveBitrateController(
+            PreferredResolution.Fhd1080p, PreferredFrameRate.Fps30, VideoQualityPreset.Balanced);
+        var stats = new WebRtcPeerStatistics(170, 58, 4600, 0, "host");
+        AdaptiveBitrateDecision decision = abr.Evaluate(new AbrTelemetryInput(stats, ReceiverRtpKbps: 680));
+
+        Assert.Equal(442, decision.TargetBitrateKbps);
+        Assert.Equal(PreferredResolution.Hd720p, decision.RecommendedResolution);
+        Assert.Equal(0.5, decision.ResolutionScaleFactor);
+        Assert.Equal(15, decision.TargetFps);
+    }
+
+    [Fact]
+    public void AdaptiveBitrateController_DoesNotRampOnMissingNetworkFeedback()
+    {
+        var abr = new AdaptiveBitrateController(
+            PreferredResolution.Hd720p, PreferredFrameRate.Fps30, VideoQualityPreset.Balanced);
+        int initialBitrate = abr.CurrentBitrateKbps;
+        var stats = new WebRtcPeerStatistics(0, 0, 0, 0, "unknown");
+        Assert.Equal(initialBitrate, abr.Evaluate(new AbrTelemetryInput(stats, HasNetworkFeedback: false)).TargetBitrateKbps);
+    }
+
+    [Fact]
+    public void AdaptiveBitrateController_TurnWaitsForMovingVideoBeforeRestoringResolution()
+    {
+        var abr = new AdaptiveBitrateController(
+            PreferredResolution.Hd720p, PreferredFrameRate.Fps30, VideoQualityPreset.LowBandwidth);
+        var busyRelay = new WebRtcPeerStatistics(505, 8, 350, 14, "relay", IsTurnRelayActive: true);
+        for (int i = 0; i < 10; i++)
+        {
+            abr.Evaluate(new AbrTelemetryInput(busyRelay, DecoderFps: 14));
+        }
+        Assert.Equal(0.5, abr.CurrentScaleFactor);
+
+        var clearRelay = busyRelay with { PacketLossPercent = 0 };
+        for (int i = 0; i < 30; i++)
+        {
+            abr.Evaluate(new AbrTelemetryInput(clearRelay with { VideoBitrateKbps = 0 }));
+        }
+        Assert.Equal(250, abr.CurrentBitrateKbps);
+        Assert.Equal(0.5, abr.CurrentScaleFactor);
+
+        for (int i = 0; i < 30 && abr.CurrentScaleFactor < 0.75; i++)
+        {
+            abr.Evaluate(new AbrTelemetryInput(clearRelay, DecoderFps: 14));
+        }
+        Assert.Equal(0.75, abr.CurrentScaleFactor);
+        Assert.Equal(20, abr.CurrentTargetFps);
+    }
+
+    [Fact]
+    public void AdaptiveBitrateController_CutsFrameLoadWithoutReducingQualityOnCleanLink()
+    {
+        var abr = new AdaptiveBitrateController(
+            PreferredResolution.Fhd1080p, PreferredFrameRate.Fps60, VideoQualityPreset.HighQuality);
+        int bitrate = abr.CurrentBitrateKbps;
+        var clean = new WebRtcPeerStatistics(60, 0, 8000, 0, "host");
+        var overloaded = new AbrTelemetryInput(clean, EncoderQueueDepth: 2, DroppedFramesDelta: 9,
+            DecoderFps: 30, EncoderFps: 55);
+
+        Assert.Equal(60, abr.Evaluate(overloaded).TargetFps);
+        AdaptiveBitrateDecision limited = abr.Evaluate(overloaded);
+        Assert.Equal(45, limited.TargetFps);
+        Assert.Equal(bitrate, limited.TargetBitrateKbps);
+        Assert.Equal(PreferredResolution.Fhd1080p, limited.RecommendedResolution);
+
+        var recovered = new AbrTelemetryInput(clean, DecoderFps: 44, EncoderFps: 45);
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.Equal(45, abr.Evaluate(recovered).TargetFps);
+        }
+        Assert.Equal(60, abr.Evaluate(recovered).TargetFps);
+    }
+
+    [Fact]
     public void StreamQualityAndViewerTelemetrySignals_RoundTripCleanly()
     {
         Guid sessionId = Guid.NewGuid();
@@ -184,5 +298,48 @@ public sealed class StreamingUnitTests
         Assert.Equal(InputRejectionReason.None, tErr);
         Assert.Equal(RemoteInputMessageType.ViewerTelemetry, tEnv!.Type);
         Assert.Equal("29.8|1", tEnv.TextPayload);
+    }
+
+    [Fact]
+    public void AdaptiveBitrateController_HighQuality_PreservesReadableResolutionOnSlowLink()
+    {
+        var abr = new AdaptiveBitrateController(
+            PreferredResolution.Fhd1080p,
+            PreferredFrameRate.Fps60,
+            VideoQualityPreset.HighQuality);
+
+        // Urgent congestion on a 650 kbps link should preserve >= 0.75x of 720p (e.g. 960x540) and lower FPS
+        AdaptiveBitrateDecision? urgent = abr.ApplyUrgentCongestion(new VideoCongestionNotice(650, 35));
+        Assert.NotNull(urgent);
+        Assert.True(urgent!.ResolutionScaleFactor >= 0.75);
+        Assert.True(urgent.TargetFps <= 15);
+
+        // Repeated 0%-gap slow-access-unit notices while already scaled down must not re-trigger collapse
+        Assert.Null(abr.ApplyUrgentCongestion(new VideoCongestionNotice(650, 0)));
+
+        // Sustained packet loss should not collapse HighQuality below 0.75x scale
+        var slowStats = new WebRtcPeerStatistics(180, 7.0, 500, 12, "host");
+        AdaptiveBitrateDecision sustained = urgent;
+        for (int i = 0; i < 10; i++)
+        {
+            sustained = abr.Evaluate(new AbrTelemetryInput(slowStats, DecoderFps: 12, EncoderFps: 12));
+        }
+
+        Assert.True(sustained.ResolutionScaleFactor >= 0.75);
+        Assert.True(sustained.TargetFps <= 15);
+    }
+
+    [Fact]
+    public void AdaptiveBitrateController_BalancedUrgentCongestion_NeverDropsToQuarterScale()
+    {
+        var abr = new AdaptiveBitrateController(
+            PreferredResolution.Fhd1080p,
+            PreferredFrameRate.Fps60,
+            VideoQualityPreset.Balanced);
+
+        AdaptiveBitrateDecision? urgent = abr.ApplyUrgentCongestion(new VideoCongestionNotice(700, 50));
+        Assert.NotNull(urgent);
+        Assert.True(urgent!.ResolutionScaleFactor >= 0.50);
+        Assert.Equal(PreferredResolution.Hd720p, urgent.RecommendedResolution);
     }
 }

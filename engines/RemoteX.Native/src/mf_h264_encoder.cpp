@@ -73,7 +73,8 @@ namespace
             int32_t width,
             int32_t height,
             int32_t stride,
-            int64_t timestampHns)
+            int64_t timestampHns,
+            bool keepConfiguredSize)
         {
             if (!bgraData || width <= 0 || height <= 0 || stride < width * 4)
             {
@@ -88,7 +89,7 @@ namespace
 
             const int32_t alignedW = remotex::native::AlignEven(width);
             const int32_t alignedH = remotex::native::AlignEven(height);
-            if (alignedW != _width || alignedH != _height)
+            if (!keepConfiguredSize && (alignedW != _width || alignedH != _height))
             {
                 int32_t reinit = ReconfigureResolutionLocked(alignedW, alignedH);
                 if (reinit != REMOTEX_OK)
@@ -113,9 +114,16 @@ namespace
 
             uint8_t* yPlane = raw;
             uint8_t* uvPlane = raw + (static_cast<size_t>(_width) * _height);
-            remotex::native::ConvertBgraToNv12Cpu(
-                bgraData, _width, _height, stride,
-                yPlane, _width, uvPlane, _width);
+            if (keepConfiguredSize)
+            {
+                remotex::native::ConvertBgraToNv12DownscaledBilinearCpu(
+                    bgraData, width, height, stride, yPlane, _width, _height, _width, uvPlane, _width);
+            }
+            else
+            {
+                remotex::native::ConvertBgraToNv12Cpu(
+                    bgraData, _width, _height, stride, yPlane, _width, uvPlane, _width);
+            }
 
             buffer->Unlock();
             buffer->SetCurrentLength(nv12Size);
@@ -179,12 +187,13 @@ namespace
             if ((srcDesc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX) != 0 &&
                 SUCCEEDED(srcTexture->QueryInterface(IID_PPV_ARGS(&srcKm))) && srcKm)
             {
-                if (FAILED(srcKm->AcquireSync(1, 250)))
+                if (srcKm->AcquireSync(1, kGpuMutexWaitMs) != S_OK)
                 {
                     return REMOTEX_OK;
                 }
                 kmGuard.mutex = srcKm.Get();
                 kmGuard.locked = true;
+                kmGuard.releaseKey = 1;
             }
 
             ComPtr<ID3D11DeviceContext> srcCtx;
@@ -273,36 +282,38 @@ namespace
         int32_t UpdateBitrate(int32_t bitrateKbps)
         {
             std::lock_guard<std::mutex> lock(_mutex);
-            int32_t clamped = std::max(100, bitrateKbps);
-            if (_codecApi && std::abs(clamped - _lastAppliedBitrateKbps) < 25)
-            {
-                _bitrateKbps = clamped;
-                return REMOTEX_OK;
-            }
-
-            _bitrateKbps = clamped;
+            const int32_t requestedKbps = std::max(100, bitrateKbps);
             if (!_codecApi)
+            {
+                return REMOTEX_ERR_UNSUPPORTED;
+            }
+            if (requestedKbps == _lastAppliedBitrateKbps)
             {
                 return REMOTEX_OK;
             }
 
             VARIANT v{};
             v.vt = VT_UI4;
-            v.ulVal = static_cast<ULONG>(_bitrateKbps) * 1000UL;
+            v.ulVal = static_cast<ULONG>(requestedKbps) * 1000UL;
             HRESULT hr = _codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v);
+            if (FAILED(hr))
+            {
+                return remotex::native::MapHresultToStatus(hr);
+            }
 
             VARIANT maxBr{};
             maxBr.vt = VT_UI4;
-            maxBr.ulVal = static_cast<ULONG>(_bitrateKbps) * 1250UL;
+            maxBr.ulVal = static_cast<ULONG>(requestedKbps) * 1250UL;
             _codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &maxBr);
 
             VARIANT vbv{};
             vbv.vt = VT_UI4;
-            vbv.ulVal = std::max<ULONG>(32768UL, static_cast<ULONG>(_bitrateKbps) * 55UL);
+            vbv.ulVal = std::max<ULONG>(32768UL, static_cast<ULONG>(requestedKbps) * 55UL);
             _codecApi->SetValue(&CODECAPI_AVEncCommonBufferSize, &vbv);
 
-            _lastAppliedBitrateKbps = _bitrateKbps;
-            return SUCCEEDED(hr) ? REMOTEX_OK : remotex::native::MapHresultToStatus(hr);
+            _bitrateKbps = requestedKbps;
+            _lastAppliedBitrateKbps = requestedKbps;
+            return REMOTEX_OK;
         }
 
         int32_t RequestKeyFrame()
@@ -502,7 +513,7 @@ namespace
 
             VARIANT qvs{};
             qvs.vt = VT_UI4;
-            qvs.ulVal = 35; // Favor low-latency real-time encoding speed
+            qvs.ulVal = 55; // Balance real-time speed with sharper text/edge detail on slow links
             _codecApi->SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &qvs);
 
             VARIANT workers{};
@@ -542,7 +553,7 @@ namespace
 
             VARIANT gop{};
             gop.vt = VT_UI4;
-            gop.ulVal = static_cast<ULONG>(std::clamp(_fps * 2, 30, 120)); // ~2s GOP balances recovery vs IDR overhead
+            gop.ulVal = static_cast<ULONG>(std::clamp(_fps * 3, 45, 180)); // ~3s GOP reduces IDR bitrate overhead on slow links
             _codecApi->SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
             _lastAppliedBitrateKbps = _bitrateKbps;
         }
@@ -559,7 +570,7 @@ namespace
             outType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
             outType->SetUINT32(MF_MT_AVG_BITRATE, static_cast<UINT32>(_bitrateKbps * 1000));
             outType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-            outType->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base);
+            outType->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main);
             ::MFSetAttributeSize(outType.Get(), MF_MT_FRAME_SIZE, static_cast<UINT32>(_width), static_cast<UINT32>(_height));
             ::MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, static_cast<UINT32>(_fps), 1);
             ::MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
@@ -655,22 +666,25 @@ namespace
             return (_videoDevice && _videoContext);
         }
 
+        static constexpr DWORD kGpuMutexWaitMs = 5;
+
         struct KeyedMutexGuard
         {
             IDXGIKeyedMutex* mutex = nullptr;
             bool locked = false;
+            UINT64 releaseKey = 0;
             ~KeyedMutexGuard()
             {
                 if (mutex && locked)
                 {
-                    mutex->ReleaseSync(0);
+                    mutex->ReleaseSync(releaseKey);
                 }
             }
         };
 
         struct OpenedKeyedEntry
         {
-            ID3D11Texture2D* srcPtr = nullptr;
+            ComPtr<ID3D11Texture2D> source;
             ComPtr<ID3D11Texture2D> openedTex;
             ComPtr<IDXGIKeyedMutex> mutex;
         };
@@ -679,7 +693,7 @@ namespace
         {
             for (const auto& entry : _openedKeyedCache)
             {
-                if (entry.srcPtr == srcTexture)
+                if (entry.source.Get() == srcTexture)
                 {
                     outTex = entry.openedTex;
                     outMutex = entry.mutex;
@@ -749,13 +763,15 @@ namespace
                     return false;
                 }
 
-                if (FAILED(openedKm->AcquireSync(1, 250)))
+                if (openedKm->AcquireSync(1, kGpuMutexWaitMs) != S_OK)
                 {
                     return false;
                 }
 
                 kmGuard.mutex = openedKm.Get();
                 kmGuard.locked = true;
+                // Only the captured-frame owner returns this ring slot to the producer.
+                kmGuard.releaseKey = 1;
                 encoderInputBgra = openedTex;
             }
             else
@@ -811,17 +827,24 @@ namespace
                     return false;
                 }
 
-                if (FAILED(srcKm->AcquireSync(0, 250)))
+                if (srcKm->AcquireSync(0, kGpuMutexWaitMs) != S_OK)
                 {
                     return false;
                 }
                 D3D11_BOX box{ 0, 0, 0, srcW, srcH, 1 };
                 srcCtx->CopySubresourceRegion(_sharedGpuBgra.Get(), 0, 0, 0, 0, srcTexture, 0, &box);
                 srcCtx->Flush();
-                srcKm->ReleaseSync(1);
-
-                if (FAILED(dstKm->AcquireSync(1, 250)))
+                if (FAILED(srcKm->ReleaseSync(1)))
                 {
+                    _sharedGpuBgra.Reset();
+                    _openedGpuBgra.Reset();
+                    return false;
+                }
+
+                if (dstKm->AcquireSync(1, kGpuMutexWaitMs) != S_OK)
+                {
+                    _sharedGpuBgra.Reset();
+                    _openedGpuBgra.Reset();
                     return false;
                 }
                 kmGuard.mutex = dstKm.Get();
@@ -1310,7 +1333,7 @@ namespace remotex::native
         virtual bool IsHardware() const noexcept = 0;
         virtual bool IsGpuDirectCapable() const noexcept = 0;
         virtual const std::wstring& AdapterName() const noexcept = 0;
-        virtual int32_t EncodeBgra(const uint8_t* bgraData, int32_t width, int32_t height, int32_t stride, int64_t timestampHns) = 0;
+        virtual int32_t EncodeBgra(const uint8_t* bgraData, int32_t width, int32_t height, int32_t stride, int64_t timestampHns, bool keepConfiguredSize) = 0;
         virtual int32_t EncodeGpu(ID3D11Device* srcDevice, ID3D11Texture2D* srcTexture, int32_t width, int32_t height, int64_t timestampHns) = 0;
         virtual int32_t UpdateBitrate(int32_t bitrateKbps) = 0;
         virtual int32_t RequestKeyFrame() = 0;
@@ -1324,7 +1347,10 @@ namespace remotex::native
         bool IsHardware() const noexcept override { return _inner->IsHardware(); }
         bool IsGpuDirectCapable() const noexcept override { return _inner->IsGpuDirectCapable(); }
         const std::wstring& AdapterName() const noexcept override { return _inner->AdapterName(); }
-        int32_t EncodeBgra(const uint8_t* d, int32_t w, int32_t h, int32_t s, int64_t ts) override { return _inner->EncodeBgraCpu(d, w, h, s, ts); }
+        int32_t EncodeBgra(const uint8_t* d, int32_t w, int32_t h, int32_t s, int64_t ts, bool keepConfiguredSize) override
+        {
+            return _inner->EncodeBgraCpu(d, w, h, s, ts, keepConfiguredSize);
+        }
         int32_t EncodeGpu(ID3D11Device* dev, ID3D11Texture2D* tex, int32_t w, int32_t h, int64_t ts) override { return _inner->EncodeGpuD3D11(dev, tex, w, h, ts); }
         int32_t UpdateBitrate(int32_t kbps) override { return _inner->UpdateBitrate(kbps); }
         int32_t RequestKeyFrame() override { return _inner->RequestKeyFrame(); }

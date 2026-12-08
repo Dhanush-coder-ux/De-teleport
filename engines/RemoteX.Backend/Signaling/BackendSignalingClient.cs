@@ -156,6 +156,7 @@ public sealed class BackendSignalingClient : IBackendSignalingClient
         var ws = new ClientWebSocket();
         ws.Options.SetRequestHeader("Authorization", $"Bearer {tokenRes.Value}");
         ws.Options.AddSubProtocol("remotex-v1");
+        ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(10);
 
         try
         {
@@ -191,9 +192,15 @@ public sealed class BackendSignalingClient : IBackendSignalingClient
             while (!ct.IsCancellationRequested)
             {
                 await Task.Delay(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
-                await SendEnvelopeAsync(
+                OperationResult pingRes = await SendEnvelopeAsync(
                     new BackendSignalingEnvelope { Type = "heartbeat.ping" },
                     ct).ConfigureAwait(false);
+                if (pingRes.IsFailure && _socket?.State != WebSocketState.Open)
+                {
+                    _logger.LogWarning("Signaling heartbeat detected dead socket; aborting to trigger reconnect.");
+                    try { _socket?.Abort(); } catch { /* ignore */ }
+                    break;
+                }
             }
         }
         catch (OperationCanceledException)

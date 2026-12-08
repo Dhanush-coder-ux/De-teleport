@@ -15,7 +15,9 @@ public sealed record AbrTelemetryInput(
     int EncoderQueueDepth = 0,
     long DroppedFramesDelta = 0,
     double DecoderFps = 0,
-    double EncoderFps = 0);
+    double EncoderFps = 0,
+    bool HasNetworkFeedback = true,
+    int ReceiverRtpKbps = 0);
 
 /// <summary>
 /// AIMD adaptive bitrate, frame-rate, and resolution controller for WAN/TURN and LAN WebRTC links.
@@ -25,14 +27,18 @@ public sealed record AbrTelemetryInput(
 public sealed class AdaptiveBitrateController
 {
     private readonly PreferredResolution _preferredResolution;
+    private readonly VideoQualityPreset _qualityPreset;
     private readonly int _minBitrateKbps;
     private readonly int _maxBitrateKbps;
     private readonly int _turnMaxBitrateKbps;
     private readonly int _preferredMaxFps;
     private int _consecutiveCongestionWindows;
     private int _consecutiveHealthyWindows;
+    private int _consecutiveProcessingPressureWindows;
+    private const int WeakLinkMinimumKbps = 250;
     private int _resolutionCooldownWindows;
     private double _baselineRttMs;
+    private int _urgentHoldWindows;
 
     public AdaptiveBitrateController(
         PreferredResolution resolution,
@@ -40,6 +46,7 @@ public sealed class AdaptiveBitrateController
         VideoQualityPreset qualityPreset)
     {
         _preferredResolution = resolution;
+        _qualityPreset = qualityPreset;
         _preferredMaxFps = (int)preferredFps;
 
         // Starting and target bitrate bands aligned to WAN/TURN operating targets:
@@ -81,6 +88,65 @@ public sealed class AdaptiveBitrateController
     public double CurrentScaleFactor { get; private set; }
     public PreferredResolution RecommendedResolution { get; private set; }
 
+    internal const double RecoveryScale = 0.50;
+    internal const double HighQualityMinScale = 0.75;
+
+    private double MinScaleFloor => _qualityPreset == VideoQualityPreset.HighQuality
+        ? HighQualityMinScale
+        : RecoveryScale;
+
+    internal AdaptiveBitrateDecision? ApplyUrgentCongestion(VideoCongestionNotice notice)
+    {
+        // Avoid re-triggering a 0%-gap slow-access-unit drop while already scaled down.
+        if (notice.GapPercent == 0 && CurrentScaleFactor < 1.0)
+        {
+            return null;
+        }
+
+        double ratio = notice.GapPercent == 0 ? 0.75 : 0.65;
+        int budget = Math.Max(WeakLinkMinimumKbps, (int)(notice.ReceivedRtpKbps * ratio));
+        if (budget >= CurrentBitrateKbps * 0.85)
+        {
+            return null;
+        }
+
+        CurrentBitrateKbps = budget;
+        if (_preferredResolution is PreferredResolution.Hd720p or PreferredResolution.Fhd1080p)
+        {
+            if (notice.ReceivedRtpKbps <= 1_100)
+            {
+                if (_qualityPreset == VideoQualityPreset.HighQuality)
+                {
+                    // Quality mode preserves readable desktop detail by trading FPS before resolution.
+                    int hqCap = Math.Max(450, Math.Min(850, (int)(notice.ReceivedRtpKbps * 0.78)));
+                    CurrentBitrateKbps = Math.Min(CurrentBitrateKbps, hqCap);
+                    RecommendedResolution = PreferredResolution.Hd720p;
+                    CurrentScaleFactor = notice.ReceivedRtpKbps <= 700 ? HighQualityMinScale : 1.0;
+                    CurrentTargetFps = notice.ReceivedRtpKbps <= 700 ? 12 : 15;
+                    _resolutionCooldownWindows = 6;
+                }
+                else
+                {
+                    int cap = notice.ReceivedRtpKbps <= 650 ? 450 : Math.Min(750, (int)(notice.ReceivedRtpKbps * 0.72));
+                    CurrentBitrateKbps = Math.Min(CurrentBitrateKbps, cap);
+                    RecommendedResolution = PreferredResolution.Hd720p;
+                    CurrentScaleFactor = RecoveryScale;
+                    CurrentTargetFps = 15;
+                    _resolutionCooldownWindows = 6;
+                }
+            }
+        }
+
+        _consecutiveHealthyWindows = 0;
+        _consecutiveProcessingPressureWindows = 0;
+        _urgentHoldWindows = 1;
+        return new AdaptiveBitrateDecision(CurrentBitrateKbps, CurrentTargetFps, CurrentScaleFactor,
+            notice.GapPercent == 0
+                ? $"Urgent receiver congestion (slow access unit, delivered={notice.ReceivedRtpKbps}kbps)"
+                : $"Urgent receiver congestion (gaps={notice.GapPercent}%, delivered={notice.ReceivedRtpKbps}kbps)",
+            RecommendedResolution);
+    }
+
     public AdaptiveBitrateDecision Evaluate(WebRtcPeerStatistics stats)
         => Evaluate(new AbrTelemetryInput(stats));
 
@@ -88,6 +154,13 @@ public sealed class AdaptiveBitrateController
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(input.Stats);
+
+        if (_urgentHoldWindows > 0)
+        {
+            _urgentHoldWindows--;
+            return new AdaptiveBitrateDecision(CurrentBitrateKbps, CurrentTargetFps, CurrentScaleFactor,
+                "Holding recent receiver fallback", RecommendedResolution);
+        }
 
         WebRtcPeerStatistics stats = input.Stats;
         bool isTurn = stats.IsTurnRelayActive;
@@ -103,14 +176,10 @@ public sealed class AdaptiveBitrateController
             {
                 _baselineRttMs = (_baselineRttMs * 0.7) + (stats.RoundTripTimeMs * 0.3);
             }
-            else if (stats.PacketLossPercent < 0.8)
-            {
-                _baselineRttMs = (_baselineRttMs * 0.95) + (stats.RoundTripTimeMs * 0.05);
-            }
         }
 
-        double severeRttThreshold = _baselineRttMs > 0 ? Math.Max(520.0, _baselineRttMs * 1.95) : 520.0;
-        double moderateRttThreshold = _baselineRttMs > 0 ? Math.Max(340.0, _baselineRttMs * 1.55) : (isTurn ? 340.0 : 280.0);
+        double severeRttThreshold = _baselineRttMs > 0 ? Math.Max(_baselineRttMs + 160.0, _baselineRttMs * 1.50) : 520.0;
+        double moderateRttThreshold = _baselineRttMs > 0 ? Math.Max(_baselineRttMs + 80.0, _baselineRttMs * 1.25) : (isTurn ? 340.0 : 280.0);
 
         if (_resolutionCooldownWindows > 0)
         {
@@ -120,14 +189,17 @@ public sealed class AdaptiveBitrateController
         bool decoderBehind = input.DecoderFps > 1.0 &&
                              input.EncoderFps > 8.0 &&
                              input.DecoderFps < (input.EncoderFps * 0.65);
-        bool queueBackpressure = input.EncoderQueueDepth >= 2 && input.DroppedFramesDelta >= 3;
+        bool queueBackpressure = (input.EncoderQueueDepth >= 2 || stats.SendQueueDepth >= 2 || stats.SendQueueWaitMs > 50) &&
+                                 input.DroppedFramesDelta >= 3;
 
-        // Severe congestion: sustained packet loss, severe bufferbloat above baseline RTT, extreme jitter, or pipeline overload
+        bool processingPressure = queueBackpressure || decoderBehind;
+        _consecutiveProcessingPressureWindows = processingPressure ? _consecutiveProcessingPressureWindows + 1 : 0;
+
+        // Network congestion reduces bitrate. Local frame pressure is handled separately.
         bool severeCongestion =
             stats.PacketLossPercent > 4.5 ||
             stats.RoundTripTimeMs > severeRttThreshold ||
-            stats.JitterMs > (isTurn ? 45.0 : 50.0) ||
-            (input.EncoderQueueDepth >= 2 && input.DroppedFramesDelta >= 6);
+            stats.JitterMs > (isTurn ? 45.0 : 50.0);
 
         if (severeCongestion)
         {
@@ -135,31 +207,41 @@ public sealed class AdaptiveBitrateController
             _consecutiveHealthyWindows = 0;
 
             double cutRatio = isTurn ? 0.68 : 0.72;
-            CurrentBitrateKbps = Math.Max(_minBitrateKbps, (int)(CurrentBitrateKbps * cutRatio));
-            CurrentTargetFps = 30;
+            CurrentBitrateKbps = Math.Max(WeakLinkMinimumKbps, (int)(CurrentBitrateKbps * cutRatio));
+            CurrentTargetFps = Math.Min(CurrentTargetFps, 30);
 
             if (_preferredResolution == PreferredResolution.Fhd1080p &&
                 RecommendedResolution != PreferredResolution.Hd720p &&
                 (_consecutiveCongestionWindows >= 2 || CurrentBitrateKbps <= 2400))
             {
                 RecommendedResolution = PreferredResolution.Hd720p;
-                CurrentScaleFactor = 0.67;
+                CurrentScaleFactor = 1.0;
                 _resolutionCooldownWindows = 10;
             }
-            else if (RecommendedResolution == PreferredResolution.Hd720p)
+            // Gap rate alone includes reordering. Only make this fast cut when measured delivery
+            // is also well below what the sender put on the wire.
+            bool saturated = stats.PacketLossPercent >= 12 && input.ReceiverRtpKbps >= 120 &&
+                             input.ReceiverRtpKbps * 1.5 < stats.VideoBitrateKbps;
+            if (saturated)
             {
-                CurrentScaleFactor = CurrentBitrateKbps <= _minBitrateKbps && _consecutiveCongestionWindows >= 3 ? 0.75 : 1.0;
+                CurrentBitrateKbps = Math.Min(CurrentBitrateKbps, Math.Max(WeakLinkMinimumKbps,
+                    (int)(input.ReceiverRtpKbps * 0.65)));
+                if (_preferredResolution is PreferredResolution.Hd720p or PreferredResolution.Fhd1080p &&
+                    CurrentBitrateKbps <= 450)
+                {
+                    RecommendedResolution = PreferredResolution.Hd720p;
+                    CurrentScaleFactor = Math.Max(MinScaleFloor, Math.Min(CurrentScaleFactor, 0.5));
+                    CurrentTargetFps = _qualityPreset == VideoQualityPreset.HighQuality ? 12 : 15;
+                    _resolutionCooldownWindows = 6;
+                }
             }
-            else
-            {
-                CurrentScaleFactor = _consecutiveCongestionWindows >= 2 && CurrentBitrateKbps <= _minBitrateKbps ? 0.75 : 1.0;
-            }
+            ApplyWeakLinkFallback();
 
             return new AdaptiveBitrateDecision(
                 CurrentBitrateKbps,
                 CurrentTargetFps,
                 CurrentScaleFactor,
-                $"Severe congestion back-off (loss={stats.PacketLossPercent:F1}%, rtt={stats.RoundTripTimeMs:F0}ms, jit={stats.JitterMs:F1}ms, turn={isTurn})",
+                $"Severe congestion back-off (loss={stats.PacketLossPercent:F1}%, rtt={stats.RoundTripTimeMs:F0}ms, jit={stats.JitterMs:F1}ms, recv={input.ReceiverRtpKbps}kbps, turn={isTurn})",
                 RecommendedResolution);
         }
 
@@ -167,9 +249,7 @@ public sealed class AdaptiveBitrateController
         bool moderateCongestion =
             stats.PacketLossPercent > (isTurn ? 1.4 : 1.8) ||
             stats.RoundTripTimeMs > moderateRttThreshold ||
-            stats.JitterMs > (isTurn ? 26.0 : 32.0) ||
-            queueBackpressure ||
-            decoderBehind;
+            stats.JitterMs > (isTurn ? 26.0 : 32.0);
 
         if (moderateCongestion)
         {
@@ -179,7 +259,7 @@ public sealed class AdaptiveBitrateController
             if (_consecutiveCongestionWindows >= 2)
             {
                 double trimRatio = isTurn ? 0.85 : 0.88;
-                CurrentBitrateKbps = Math.Max(_minBitrateKbps, (int)(CurrentBitrateKbps * trimRatio));
+                CurrentBitrateKbps = Math.Max(WeakLinkMinimumKbps, (int)(CurrentBitrateKbps * trimRatio));
 
                 if (CurrentTargetFps > 30 && (_consecutiveCongestionWindows >= 3 || decoderBehind || queueBackpressure))
                 {
@@ -192,9 +272,10 @@ public sealed class AdaptiveBitrateController
                     CurrentBitrateKbps <= 2500)
                 {
                     RecommendedResolution = PreferredResolution.Hd720p;
-                    CurrentScaleFactor = 0.67;
+                    CurrentScaleFactor = 1.0;
                     _resolutionCooldownWindows = 10;
                 }
+                ApplyWeakLinkFallback();
             }
 
             return new AdaptiveBitrateDecision(
@@ -207,8 +288,24 @@ public sealed class AdaptiveBitrateController
 
         _consecutiveCongestionWindows = 0;
 
+        if (processingPressure)
+        {
+            _consecutiveHealthyWindows = 0;
+            if (_consecutiveProcessingPressureWindows >= 2 && CurrentTargetFps > 30)
+            {
+                CurrentTargetFps = Math.Max(30, CurrentTargetFps - 15);
+                _consecutiveProcessingPressureWindows = 0;
+            }
+
+            return new AdaptiveBitrateDecision(CurrentBitrateKbps, CurrentTargetFps, CurrentScaleFactor,
+                $"Processing pressure (encode={input.EncoderFps:F0}fps, decode={input.DecoderFps:F0}fps, drops={input.DroppedFramesDelta})",
+                RecommendedResolution);
+        }
+
         // Healthy link: additive ramp-up calibrated for Direct vs TURN Relay with hysteresis on resolution promotion
         bool healthy =
+            input.HasNetworkFeedback &&
+            (!isTurn || (input.DecoderFps > 0 && stats.VideoBitrateKbps > 0)) &&
             stats.PacketLossPercent < 0.8 &&
             stats.RoundTripTimeMs <= moderateRttThreshold &&
             stats.JitterMs < (isTurn ? 22.0 : 26.0) &&
@@ -219,16 +316,33 @@ public sealed class AdaptiveBitrateController
         {
             _consecutiveHealthyWindows++;
             int divisor = isTurn ? 12 : 8;
-            int minStep = isTurn ? 180 : 300;
-            int step = Math.Max(minStep, CurrentBitrateKbps / divisor);
+            int step = Math.Max(25, CurrentBitrateKbps / divisor);
             CurrentBitrateKbps = Math.Min(effectiveMaxKbps, CurrentBitrateKbps + step);
 
-            if (CurrentTargetFps < _preferredMaxFps && (_consecutiveHealthyWindows >= 3 || stats.PacketLossPercent < 0.3))
+            if (CurrentTargetFps < _preferredMaxFps && CurrentScaleFactor == 1 && _consecutiveHealthyWindows >= 4 &&
+                input.DecoderFps >= CurrentTargetFps * 0.85 && input.EncoderFps >= CurrentTargetFps * 0.85)
             {
-                CurrentTargetFps = _preferredMaxFps;
+                CurrentTargetFps = Math.Min(_preferredMaxFps, CurrentTargetFps + 15);
+                _consecutiveHealthyWindows = 0;
             }
 
-            if (RecommendedResolution != _preferredResolution)
+            if (CurrentScaleFactor < 1 && _resolutionCooldownWindows == 0 && _consecutiveHealthyWindows >= 5)
+            {
+                double restoredScale = isTurn
+                    ? GetTurnRecoveryScale()
+                    : CurrentScaleFactor < 0.75 && CurrentBitrateKbps >= 500 ? 0.75
+                        : CurrentBitrateKbps >= Math.Min(_minBitrateKbps, 900) ? 1
+                        : CurrentScaleFactor;
+
+                if (restoredScale != CurrentScaleFactor)
+                {
+                    CurrentScaleFactor = restoredScale;
+                    CurrentTargetFps = restoredScale == 1 ? Math.Min(_preferredMaxFps, 30) : restoredScale <= 0.5 ? 15 : 20;
+                    _resolutionCooldownWindows = 8;
+                }
+            }
+
+            if (CurrentScaleFactor == 1 && RecommendedResolution != _preferredResolution)
             {
                 // Require cooldown expiry + comfortable bitrate headroom before restoring 1080p
                 if (_resolutionCooldownWindows == 0 &&
@@ -241,10 +355,6 @@ public sealed class AdaptiveBitrateController
                     CurrentScaleFactor = 1.0;
                     _resolutionCooldownWindows = 8;
                 }
-            }
-            else
-            {
-                CurrentScaleFactor = 1.0;
             }
 
             return new AdaptiveBitrateDecision(
@@ -263,4 +373,47 @@ public sealed class AdaptiveBitrateController
             "Steady state",
             RecommendedResolution);
     }
+
+    private double GetTurnRecoveryScale() => CurrentScaleFactor switch
+    {
+        < 0.5 when CurrentBitrateKbps >= 500 => 0.5,
+        >= 0.5 and < 0.75 when CurrentBitrateKbps >= 850 => 0.75,
+        >= 0.75 when CurrentBitrateKbps >= 1200 => 1,
+        _ => CurrentScaleFactor
+    };
+
+    private void ApplyWeakLinkFallback()
+    {
+        if (RecommendedResolution != PreferredResolution.Hd720p || _consecutiveCongestionWindows < 3)
+        {
+            return;
+        }
+
+        if (_qualityPreset == VideoQualityPreset.HighQuality)
+        {
+            // Keep at least 0.75x of 720p (e.g. 960x540) and step FPS down to keep desktop text sharp.
+            double hqScale = CurrentBitrateKbps <= 900 ? HighQualityMinScale : 1.0;
+            if (hqScale < CurrentScaleFactor)
+            {
+                CurrentScaleFactor = hqScale;
+                CurrentTargetFps = CurrentBitrateKbps <= 550 ? 10 : 12;
+                _resolutionCooldownWindows = 6;
+            }
+            else if (CurrentBitrateKbps <= 1200)
+            {
+                CurrentTargetFps = Math.Min(CurrentTargetFps, CurrentBitrateKbps <= 550 ? 10 : 15);
+            }
+            return;
+        }
+
+        double lowerScale = CurrentBitrateKbps <= 450 && _consecutiveCongestionWindows >= 5 ? 0.5
+            : CurrentBitrateKbps <= 850 ? 0.75 : 1;
+        if (lowerScale < CurrentScaleFactor)
+        {
+            CurrentScaleFactor = lowerScale;
+            CurrentTargetFps = lowerScale == 0.5 ? 15 : 20;
+            _resolutionCooldownWindows = 8;
+        }
+    }
+
 }

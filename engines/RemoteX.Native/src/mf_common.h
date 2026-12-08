@@ -10,13 +10,20 @@
 #include <codecapi.h>
 #include <wmcodecdsp.h>
 
+#if defined(_M_X64) || defined(__x86_64__)
+#include <emmintrin.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <cwctype>
 #include <deque>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -27,6 +34,16 @@ namespace remotex::native
     {
         return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
     }
+
+#if defined(_M_X64) || defined(__x86_64__)
+    // BGRA pairs become [B*kB+G*kG, R*kR] in 32-bit lanes.
+    inline __m128i ConvertBgraPair(__m128i pixels, __m128i coefficients) noexcept
+    {
+        const __m128i products = _mm_madd_epi16(pixels, coefficients);
+        const __m128i sums = _mm_add_epi32(products, _mm_srli_si128(products, 4));
+        return _mm_shuffle_epi32(sums, _MM_SHUFFLE(2, 0, 2, 0));
+    }
+#endif
 
     /// Fast BT.601 studio-swing BGRA32 -> NV12 software conversion fallback.
     inline void ConvertBgraToNv12Cpu(
@@ -44,7 +61,23 @@ namespace remotex::native
             const uint8_t* srcRow = bgra + (static_cast<size_t>(y) * bgraStride);
             uint8_t* dstY = nv12Y + (static_cast<size_t>(y) * yStride);
 
-            for (int32_t x = 0; x < width; ++x)
+            int32_t x = 0;
+#if defined(_M_X64) || defined(__x86_64__)
+            const __m128i zero = _mm_setzero_si128();
+            const __m128i yCoefficients = _mm_setr_epi16(25, 129, 66, 0, 25, 129, 66, 0);
+            for (; x <= width - 4; x += 4)
+            {
+                const __m128i pixels = _mm_loadu_si128(reinterpret_cast<const __m128i*>(srcRow + x * 4));
+                const __m128i low = ConvertBgraPair(_mm_unpacklo_epi8(pixels, zero), yCoefficients);
+                const __m128i high = ConvertBgraPair(_mm_unpackhi_epi8(pixels, zero), yCoefficients);
+                const __m128i yValues = _mm_srli_epi32(
+                    _mm_add_epi32(_mm_unpacklo_epi64(low, high), _mm_set1_epi32(128 + 16 * 256)), 8);
+                const __m128i packedY = _mm_packus_epi16(_mm_packs_epi32(yValues, zero), zero);
+                const uint32_t fourY = static_cast<uint32_t>(_mm_cvtsi128_si32(packedY));
+                std::memcpy(dstY + x, &fourY, sizeof(fourY));
+            }
+#endif
+            for (; x < width; ++x)
             {
                 const int b = srcRow[x * 4 + 0];
                 const int g = srcRow[x * 4 + 1];
@@ -57,7 +90,29 @@ namespace remotex::native
                 const uint8_t* srcNext = bgra + (static_cast<size_t>(y + 1) * bgraStride);
                 uint8_t* dstUv = nv12Uv + (static_cast<size_t>(y / 2) * uvStride);
 
-                for (int32_t x = 0; x + 1 < width; x += 2)
+                x = 0;
+#if defined(_M_X64) || defined(__x86_64__)
+                const __m128i uCoefficients = _mm_setr_epi16(112, -74, -38, 0, 112, -74, -38, 0);
+                const __m128i vCoefficients = _mm_setr_epi16(-18, -94, 112, 0, -18, -94, 112, 0);
+                for (; x <= width - 4; x += 4)
+                {
+                    const __m128i top = _mm_loadu_si128(reinterpret_cast<const __m128i*>(srcRow + x * 4));
+                    const __m128i bottom = _mm_loadu_si128(reinterpret_cast<const __m128i*>(srcNext + x * 4));
+                    const __m128i left = _mm_add_epi16(_mm_unpacklo_epi8(top, zero), _mm_unpacklo_epi8(bottom, zero));
+                    const __m128i right = _mm_add_epi16(_mm_unpackhi_epi8(top, zero), _mm_unpackhi_epi8(bottom, zero));
+                    // Sum each 2x2 block before truncating the average, as in the scalar path.
+                    const __m128i average = _mm_srli_epi16(_mm_unpacklo_epi64(
+                        _mm_add_epi16(left, _mm_srli_si128(left, 8)),
+                        _mm_add_epi16(right, _mm_srli_si128(right, 8))), 2);
+                    const __m128i uv = _mm_srai_epi32(_mm_add_epi32(_mm_unpacklo_epi32(
+                        ConvertBgraPair(average, uCoefficients),
+                        ConvertBgraPair(average, vCoefficients)), _mm_set1_epi32(128 + 128 * 256)), 8);
+                    const __m128i packedUv = _mm_packus_epi16(_mm_packs_epi32(uv, zero), zero);
+                    const uint32_t fourUv = static_cast<uint32_t>(_mm_cvtsi128_si32(packedUv));
+                    std::memcpy(dstUv + x, &fourUv, sizeof(fourUv));
+                }
+#endif
+                for (; x + 1 < width; x += 2)
                 {
                     const int b = (srcRow[x * 4 + 0] + srcRow[(x + 1) * 4 + 0] + srcNext[x * 4 + 0] + srcNext[(x + 1) * 4 + 0]) >> 2;
                     const int g = (srcRow[x * 4 + 1] + srcRow[(x + 1) * 4 + 1] + srcNext[x * 4 + 1] + srcNext[(x + 1) * 4 + 1]) >> 2;
@@ -72,7 +127,19 @@ namespace remotex::native
         }
     }
 
-    /// Fast BT.601 studio-swing NV12 -> BGRA32 software conversion fallback.
+#if defined(_M_X64) || defined(__x86_64__)
+    // Compute four pixels in 32-bit lanes. A 16-bit product would overflow
+    // for bright pixels and saturated chroma.
+    inline __m128i ConvertNv12FourPixels(
+        __m128i yAndZero, __m128i uAndV, __m128i coefficients) noexcept
+    {
+        const __m128i luma = _mm_madd_epi16(yAndZero, _mm_set1_epi32(298));
+        return _mm_srai_epi32(_mm_add_epi32(
+            _mm_add_epi32(luma, _mm_madd_epi16(uAndV, coefficients)), _mm_set1_epi32(128)), 8);
+    }
+#endif
+
+    /// BT.601 studio-swing NV12 -> BGRA32 with the same rounding on all paths.
     inline void ConvertNv12ToBgraCpu(
         const uint8_t* nv12Y,
         int32_t yStride,
@@ -89,7 +156,37 @@ namespace remotex::native
             const uint8_t* srcUv = nv12Uv + (static_cast<size_t>(y / 2) * uvStride);
             uint8_t* dst = bgra + (static_cast<size_t>(y) * bgraStride);
 
-            for (int32_t x = 0; x < width; ++x)
+            int32_t x = 0;
+#if defined(_M_X64) || defined(__x86_64__)
+            const __m128i zero = _mm_setzero_si128();
+            const __m128i alpha = _mm_set1_epi8(static_cast<char>(0xff));
+            const __m128i blue = _mm_setr_epi16(516, 0, 516, 0, 516, 0, 516, 0);
+            const __m128i green = _mm_setr_epi16(-100, -208, -100, -208, -100, -208, -100, -208);
+            const __m128i red = _mm_setr_epi16(0, 409, 0, 409, 0, 409, 0, 409);
+            for (; x <= width - 8; x += 8)
+            {
+                const __m128i lumaBytes = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(srcY + x));
+                const __m128i luma = _mm_unpacklo_epi8(_mm_subs_epu8(lumaBytes, _mm_set1_epi8(16)), zero);
+                const __m128i uvBytes = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(srcUv + x));
+                const __m128i uv = _mm_sub_epi16(_mm_unpacklo_epi8(uvBytes, zero), _mm_set1_epi16(128));
+                // Each interleaved U,V pair belongs to two neighbouring luma samples.
+                const __m128i uvLow = _mm_unpacklo_epi32(uv, uv);
+                const __m128i uvHigh = _mm_unpackhi_epi32(uv, uv);
+                const __m128i yLow = _mm_unpacklo_epi16(luma, zero);
+                const __m128i yHigh = _mm_unpackhi_epi16(luma, zero);
+                const auto channel = [&](const __m128i coefficients)
+                {
+                    return _mm_packus_epi16(_mm_packs_epi32(
+                        ConvertNv12FourPixels(yLow, uvLow, coefficients),
+                        ConvertNv12FourPixels(yHigh, uvHigh, coefficients)), zero);
+                };
+                const __m128i bg = _mm_unpacklo_epi8(channel(blue), channel(green));
+                const __m128i ra = _mm_unpacklo_epi8(channel(red), alpha);
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + x * 4), _mm_unpacklo_epi16(bg, ra));
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + x * 4 + 16), _mm_unpackhi_epi16(bg, ra));
+            }
+#endif
+            for (; x < width; ++x)
             {
                 const int uvIdx = (x & ~1);
                 const int c = static_cast<int>(srcY[x]) - 16;
@@ -388,6 +485,31 @@ namespace remotex::native
             return;
         }
 
+        struct Column
+        {
+            size_t offset0;
+            size_t offset1;
+            int32_t weight1;
+        };
+        const uint64_t srcSpanX = static_cast<uint64_t>(std::max(1, srcW - 1)) << 16;
+        const uint64_t dstSpanX = static_cast<uint64_t>(std::max(1, dstW - 1));
+        const auto columnAt = [=](int32_t x) noexcept
+        {
+            const uint64_t fxFP = static_cast<uint64_t>(x) * srcSpanX / dstSpanX;
+            const int32_t sx0 = static_cast<int32_t>(fxFP >> 16);
+            const int32_t sx1 = std::min(sx0 + 1, srcW - 1);
+            return Column{ static_cast<size_t>(sx0) * 4, static_cast<size_t>(sx1) * 4,
+                static_cast<int32_t>((fxFP & 0xFFFF) >> 8) };
+        };
+        std::unique_ptr<Column[]> columns(new (std::nothrow) Column[dstW]);
+        if (columns)
+        {
+            for (int32_t x = 0; x < dstW; ++x)
+            {
+                columns[x] = columnAt(x);
+            }
+        }
+
         for (int32_t y = 0; y < dstH; ++y)
         {
             const uint64_t fyFP = (static_cast<uint64_t>(y) * (static_cast<uint64_t>(std::max(1, srcH - 1)) << 16)) / static_cast<uint64_t>(std::max(1, dstH - 1));
@@ -403,16 +525,14 @@ namespace remotex::native
 
             for (int32_t x = 0; x < dstW; ++x)
             {
-                const uint64_t fxFP = (static_cast<uint64_t>(x) * (static_cast<uint64_t>(std::max(1, srcW - 1)) << 16)) / static_cast<uint64_t>(std::max(1, dstW - 1));
-                const int32_t sx0 = static_cast<int32_t>(fxFP >> 16);
-                const int32_t sx1 = std::min(sx0 + 1, srcW - 1);
-                const int32_t wx1 = static_cast<int32_t>((fxFP & 0xFFFF) >> 8);
+                const Column column = columns ? columns[x] : columnAt(x);
+                const int32_t wx1 = column.weight1;
                 const int32_t wx0 = 256 - wx1;
 
-                const uint8_t* p00 = row0 + static_cast<size_t>(sx0) * 4;
-                const uint8_t* p01 = row0 + static_cast<size_t>(sx1) * 4;
-                const uint8_t* p10 = row1 + static_cast<size_t>(sx0) * 4;
-                const uint8_t* p11 = row1 + static_cast<size_t>(sx1) * 4;
+                const uint8_t* p00 = row0 + column.offset0;
+                const uint8_t* p01 = row0 + column.offset1;
+                const uint8_t* p10 = row1 + column.offset0;
+                const uint8_t* p11 = row1 + column.offset1;
 
                 const int32_t w00 = (wx0 * wy0) >> 8;
                 const int32_t w01 = (wx1 * wy0) >> 8;

@@ -61,7 +61,17 @@ public sealed record WebRtcPeerStatistics(
     WebRtcIceConnectionState IceConnectionState = WebRtcIceConnectionState.New,
     string SelectedCandidatePairDetail = "unknown",
     double ConnectionEstablishmentMs = 0,
-    bool IsTurnRelayActive = false);
+    bool IsTurnRelayActive = false,
+    bool HasVideoReceptionReport = false,
+    bool HasRtpJitter = false,
+    int SendQueueDepth = 0,
+    double SendQueueWaitMs = 0,
+    long PacketGaps = 0,
+    long RtcpNacksSent = 0,
+    long RtcpNacksReceived = 0,
+    long RtcpKeyFrameRequestsReceived = 0,
+    int ReceivedRtpKbps = 0,
+    double? RecentVideoGapPercent = null);
 
 public enum WebRtcDataChannelKind
 {
@@ -69,6 +79,8 @@ public enum WebRtcDataChannelKind
     LowLatencyUnordered = 1,
     BulkFileTransfer = 2
 }
+
+public sealed record VideoCongestionNotice(int ReceivedRtpKbps, int GapPercent);
 
 /// <summary>
 /// WebRTC peer connection abstraction (Milestones 3–4) supporting DTLS-SRTP media and dual DataChannels
@@ -90,6 +102,7 @@ public interface IWebRtcPeerTransport : IAsyncDisposable
     event EventHandler<EncodedVideoPacket>? VideoPacketReceived;
     event EventHandler<EncodedAudioPacket>? AudioPacketReceived;
     event EventHandler? KeyFrameRequested;
+    event EventHandler<VideoCongestionNotice>? UrgentVideoCongestion { add { } remove { } }
     event EventHandler<ReadOnlyMemory<byte>>? DataChannelMessageReceived;
     event EventHandler<bool>? ControlChannelStateChanged;
     event EventHandler<bool>? FileChannelStateChanged;
@@ -112,6 +125,9 @@ public interface IWebRtcPeerTransport : IAsyncDisposable
         CancellationToken cancellationToken = default);
     Task<WebRtcPeerStatistics> GetStatisticsAsync(CancellationToken cancellationToken = default);
     void RequestKeyFrameOverRtcp();
+    void SetVideoTargetBitrate(int targetBitrateKbps) { }
+    void ResetVideoPredictionChain(TimeSpan drainBeforeRecovery = default) { }
+    bool CanAcceptVideoFrame => true;
     long GetFileChannelBufferedAmount();
     Task WaitForFileChannelBelowWatermarkAsync(long maxBufferedBytes, CancellationToken cancellationToken = default);
 }

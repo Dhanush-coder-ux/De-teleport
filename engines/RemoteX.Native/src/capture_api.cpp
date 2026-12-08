@@ -189,7 +189,8 @@ extern "C" REMOTEX_API void REMOTEX_CALL remotex_capture_release_gpu_frame(void*
     Microsoft::WRL::ComPtr<IDXGIKeyedMutex> km;
     if (SUCCEEDED(tex->QueryInterface(IID_PPV_ARGS(&km))) && km)
     {
-        if (SUCCEEDED(km->AcquireSync(1, 0)))
+        // The consumer keeps key 1 reserved until it releases the captured frame.
+        if (km->AcquireSync(1, 0) == S_OK)
         {
             km->ReleaseSync(0);
         }

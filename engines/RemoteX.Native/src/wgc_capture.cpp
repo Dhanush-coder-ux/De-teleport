@@ -446,10 +446,16 @@ namespace
                     for (int attempt = 0; attempt < 2; ++attempt)
                     {
                         int candidate = (_gpuRingSlot + attempt) & 1;
-                        if (SUCCEEDED(_gpuRingMutex[candidate]->AcquireSync(0, 0)))
+                        const HRESULT acquired = _gpuRingMutex[candidate]->AcquireSync(0, 0);
+                        if (acquired == S_OK)
                         {
                             chosenSlot = candidate;
                             break;
+                        }
+                        if (acquired == WAIT_ABANDONED)
+                        {
+                            ResetGpuRingLocked();
+                            return;
                         }
                     }
 
@@ -459,7 +465,11 @@ namespace
                         D3D11_BOX srcBox{ 0, 0, 0, static_cast<UINT>(copyWidth), static_cast<UINT>(copyHeight), 1 };
                         _d3dContext->CopySubresourceRegion(_gpuRingTex[chosenSlot].Get(), 0, 0, 0, 0, frameTexture.Get(), 0, &srcBox);
                         _d3dContext->Flush();
-                        _gpuRingMutex[chosenSlot]->ReleaseSync(1);
+                        if (FAILED(_gpuRingMutex[chosenSlot]->ReleaseSync(1)))
+                        {
+                            ResetGpuRingLocked();
+                            return;
+                        }
 
                         _lastDeliveredQpc = qpcNow.QuadPart;
                         // Transfer owned COM ref to consumer (must release via remotex_capture_release_gpu_frame)

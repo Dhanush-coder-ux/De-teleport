@@ -21,7 +21,8 @@ public sealed record EncodedVideoPacket(
     long TimestampRtp,
     bool IsKeyFrame,
     VideoCodecKind Codec,
-    long CaptureTimestampTicks = 0);
+    long CaptureTimestampTicks = 0,
+    long ReceivedTimestampTicks = 0);
 
 public sealed record CodecCapabilities(
     VideoCodecKind Codec,
@@ -43,6 +44,17 @@ public interface IVideoEncoder : IAsyncDisposable
     ValueTask<EncodedVideoPacket?> EncodeAsync(ICapturedFrame frame, CancellationToken cancellationToken = default);
     void UpdateBitrate(int targetBitrateKbps);
     void RequestKeyFrame();
+}
+
+public interface IStandbyVideoEncoder
+{
+    void PrimeForRecovery();
+}
+
+public interface IConfiguredSizeVideoEncoder
+{
+    bool CanScaleBgra { get; }
+    ValueTask<EncodedVideoPacket?> EncodeAtConfiguredSizeAsync(ICapturedFrame frame, CancellationToken cancellationToken = default);
 }
 
 /// <summary>

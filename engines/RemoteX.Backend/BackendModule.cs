@@ -11,7 +11,7 @@ public static class BackendModule
     {
         services.AddHttpClient(BackendApiClient.HttpClientName, client =>
         {
-            client.Timeout = TimeSpan.FromSeconds(15);
+            client.Timeout = TimeSpan.FromSeconds(30);
         });
 
         services.AddSingleton<IBackendAuthenticationService, BackendAuthenticationService>();

@@ -57,6 +57,15 @@ REMOTEX_API int32_t REMOTEX_CALL remotex_encoder_encode_bgra(
     int32_t stride,
     int64_t timestampHns);
 
+// Scale the BGRA source to the encoder's configured size while converting to NV12.
+REMOTEX_API int32_t REMOTEX_CALL remotex_encoder_encode_bgra_scaled(
+    void* encoderHandle,
+    const uint8_t* bgraData,
+    int32_t width,
+    int32_t height,
+    int32_t stride,
+    int64_t timestampHns);
+
 REMOTEX_API int32_t REMOTEX_CALL remotex_encoder_encode_d3d11(
     void* encoderHandle,
     void* d3d11Device,

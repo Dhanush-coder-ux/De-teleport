@@ -70,6 +70,10 @@ public interface ICapturedFrame : IDisposable
     int Stride { get; }
     FramePixelFormat PixelFormat { get; }
     DateTimeOffset CapturedAtUtc { get; }
+    /// <summary>Local Stopwatch/QPC ticks at capture, or zero when unavailable.</summary>
+    long CaptureTimestampTicks => 0;
+    /// <summary>Viewer Stopwatch ticks when this decoded frame was reconstructed from RTP.</summary>
+    long ReceivedTimestampTicks => 0;
     ReadOnlyMemory<byte> PlaneData { get; }
 }
 

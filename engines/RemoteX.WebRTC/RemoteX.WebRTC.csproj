@@ -3,6 +3,9 @@
     <RootNamespace>RemoteX.WebRTC</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="RemoteX.UnitTests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\core\RemoteX.Core\RemoteX.Core.csproj" />
     <ProjectReference Include="..\..\core\RemoteX.Domain\RemoteX.Domain.csproj" />
     <ProjectReference Include="..\..\core\RemoteX.Contracts\RemoteX.Contracts.csproj" />

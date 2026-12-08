@@ -45,7 +45,8 @@
             IsVisible="{Binding HasCapturedFrame}"
             Source="{Binding PreviewBitmap}"
             FrameSequence="{Binding FrameSequence}"
-            Stretch="{Binding VideoStretch}" />
+            Stretch="{Binding VideoStretch}"
+            RenderOptions.BitmapInterpolationMode="HighQuality" />
       </Border>
     </ScrollViewer>
 

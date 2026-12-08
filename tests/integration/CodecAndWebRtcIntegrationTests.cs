@@ -192,6 +192,8 @@ public sealed class CodecAndWebRtcIntegrationTests
             IReadOnlyList<IceServerConfiguration> ice = [];
             await hostPeer.InitializeAsync(ice, WebRtcPeerRole.HostSender);
             await viewerPeer.InitializeAsync(ice, WebRtcPeerRole.ViewerReceiver);
+            Assert.Equal(0, (await hostPeer.GetStatisticsAsync()).RoundTripTimeMs);
+            Assert.Equal(0, (await viewerPeer.GetStatisticsAsync()).RoundTripTimeMs);
 
             hostPeer.LocalIceCandidateGenerated += async (_, c) =>
             {
@@ -230,6 +232,16 @@ public sealed class CodecAndWebRtcIntegrationTests
             Assert.Equal("remotex-ping-m3", await dcReceived.Task);
 
             WebRtcPeerStatistics stats = await hostPeer.GetStatisticsAsync();
+            WebRtcPeerStatistics viewerStats = await viewerPeer.GetStatisticsAsync();
+            for (int attempt = 0; attempt < 40 && (stats.RoundTripTimeMs <= 0 || viewerStats.RoundTripTimeMs <= 0); attempt++)
+            {
+                await Task.Delay(100);
+                stats = await hostPeer.GetStatisticsAsync();
+                viewerStats = await viewerPeer.GetStatisticsAsync();
+            }
+
+            Assert.True(stats.RoundTripTimeMs > 0);
+            Assert.True(viewerStats.RoundTripTimeMs > 0);
             _output.WriteLine($"WebRTC Negotiated: State={hostPeer.ConnectionState}, CandidateType={stats.SelectedCandidatePairType}");
         }
         finally
