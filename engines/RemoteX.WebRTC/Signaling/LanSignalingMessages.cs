@@ -101,4 +101,6 @@ public sealed record StreamingTelemetrySnapshot(
     double PreprocessMs = 0,
     int ReceivedRtpKbps = 0,
     double? RecentVideoGapPercent = null,
-    long PacingSkipped = 0);
+    long PacingSkipped = 0,
+    double? RtcpJitterMs = null,
+    double? RtcpRoundTripTimeMs = null);

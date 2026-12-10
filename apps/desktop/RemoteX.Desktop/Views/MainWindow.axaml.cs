@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Media;
 using Avalonia.Threading;
 using RemoteX.Desktop.ViewModels;
 
@@ -8,6 +9,7 @@ public partial class MainWindow : Window
 {
     private MainWindowViewModel? _model;
     private Window? _fileApproval;
+    private Window? _controlApproval;
 
     public MainWindow() => InitializeComponent();
 
@@ -44,17 +46,27 @@ public partial class MainWindow : Window
     {
         base.OnDataContextChanged(e);
         if (_model is not null)
+        {
             _model.SessionViewerViewModel.FileApprovalPromptChanged -= OnFileApprovalPromptChanged;
+            _model.SessionViewerViewModel.HostControlPromptChanged -= OnHostControlPromptChanged;
+        }
         _model = DataContext as MainWindowViewModel;
         if (_model is not null)
+        {
             _model.SessionViewerViewModel.FileApprovalPromptChanged += OnFileApprovalPromptChanged;
+            _model.SessionViewerViewModel.HostControlPromptChanged += OnHostControlPromptChanged;
+        }
     }
 
     protected override void OnClosed(EventArgs e)
     {
         if (_model is not null)
+        {
             _model.SessionViewerViewModel.FileApprovalPromptChanged -= OnFileApprovalPromptChanged;
+            _model.SessionViewerViewModel.HostControlPromptChanged -= OnHostControlPromptChanged;
+        }
         OnFileApprovalPromptChanged(this, null);
+        OnHostControlPromptChanged(this, null);
         base.OnClosed(e);
     }
 
@@ -65,10 +77,25 @@ public partial class MainWindow : Window
             Dispatcher.UIThread.Post(() => OnFileApprovalPromptChanged(sender, prompt));
             return;
         }
+        ShowFloatingPromptWindow(ref _fileApproval, "DTele incoming file", prompt);
+    }
 
-        Window? prior = _fileApproval;
-        _fileApproval = null;
+    private void OnHostControlPromptChanged(object? sender, RemoteControlRequestViewModel? prompt)
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => OnHostControlPromptChanged(sender, prompt));
+            return;
+        }
+        ShowFloatingPromptWindow(ref _controlApproval, prompt?.Title ?? "DTele permission request", prompt);
+    }
+
+    private static void ShowFloatingPromptWindow(ref Window? slot, string title, RemoteControlRequestViewModel? prompt)
+    {
+        Window? prior = slot;
+        slot = null;
         prior?.Close();
+
         if (prompt is null)
         {
             return;
@@ -76,23 +103,29 @@ public partial class MainWindow : Window
 
         var window = new Window
         {
-            Title = "DTele incoming file",
-            Width = 510,
-            SizeToContent = SizeToContent.Height,
+            Title = title,
+            SizeToContent = SizeToContent.WidthAndHeight,
+            WindowDecorations = Avalonia.Controls.WindowDecorations.None,
+            Background = Brushes.Transparent,
+            TransparencyLevelHint = [WindowTransparencyLevel.Transparent],
+            ShowInTaskbar = false,
             CanResize = false,
             Topmost = true,
             WindowStartupLocation = WindowStartupLocation.CenterScreen,
-            Content = new RemoteControlRequestOverlay { DataContext = prompt, Margin = new Avalonia.Thickness(0, 16) }
+            Content = new RemoteControlRequestOverlay { DataContext = prompt }
         };
+
+        window.Tag = "active";
         window.Closing += (_, _) =>
         {
-            if (_fileApproval == window)
+            if (ReferenceEquals(window.Tag, "active"))
             {
-                _fileApproval = null;
+                window.Tag = null;
                 _ = prompt.DenyCommand.ExecuteAsync(null);
             }
         };
-        _fileApproval = window;
+        window.Closed += (_, _) => window.Tag = null;
+        slot = window;
         window.Show();
         window.Activate();
     }

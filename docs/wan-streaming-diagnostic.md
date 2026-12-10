@@ -183,3 +183,20 @@ Identify the first sustained rate drop. Capture below target under motion calls 
 - Three focused integration checks passed. They cover Media Foundation encode/decode and resolution change with the available DLL, direct DTLS-SRTP peer negotiation with a valid control RTT on both peers, and malformed SDP rejection.
 - Six full-pipeline LAN integration cases failed during authentication before video started. Those runs provide no capture or streaming throughput measurement.
 - The first build attempt lacked the Windows SDK headers. The build and copy were subsequently completed with the temporary SDK described above.
+
+## Isolated Windows benchmark, 10 December 2026
+
+Two RemoteX peers used Windows H.264 and encrypted local UDP. The moving desktop fixture supplied the frames and measured decoder output. The constrained direction had a 750 kbps wire budget.
+
+| Balanced starting mode | Median sampled decoder FPS before telemetry changes | Median sampled decoder FPS after telemetry changes |
+| --- | ---: | ---: |
+| 720p30 | 14.78 (5 samples) | 14.78 (5 samples) |
+| 1080p30 | 14.96 (4 samples) | 14.96 (5 samples) |
+
+The table includes periodic viewer samples after reaching the existing 640×360 fallback. This falls below the requested 720p minimum. Across the entire constrained interval, the follow-up runs averaged 14.7 and 14.8 decoded FPS respectively. Both exceeded the 500 ms frame-gap limit. High Quality held 1080p and averaged 4.9 decoded FPS under the same cap.
+
+In the 1080p Balanced trace, the viewer sent its slow-delivery notice at 10:37:08.978 UTC. The host received it 81 ms later, reconfigured the encoder 4 ms after that, and had a 9,599-byte recovery picture ready 10 ms later. The sender finished submitting the picture at 10:37:09.180 and the viewer admitted it at 10:37:09.375. Feedback delivery, sending and receiving the recovery picture accounted for most of that interval.
+
+Video statistics now include SSRC-matched RTCP report jitter on both endpoints and sender RTT when the receiver report references a prior sender report. Both expire after 15 seconds. Throughput uses outgoing video RTP octets and incoming video RTP payload bytes. The DataChannel echo measures control RTT separately. Available outgoing bitrate, receiver jitter-buffer delay and successful retransmissions lack verified measurements. The fixture omits physical display capture and Avalonia presentation. Public TURN allocation, outage recovery and two-hour endurance require separate tests.
+
+A repeat with frame-gap boundaries measured inside each test phase passed all five existing scenarios. Balanced 720p30 and 1080p30 each averaged 30.3 decoded FPS before the cap and 14.9 under it, with a 323 ms longest constrained gap. During the 12 seconds after restoration, they averaged 12.8 and 16.4 FPS respectively. High Quality 1080p30 averaged 4.6 FPS under the cap with an 874 ms gap. The preceding repeat missed the 500 ms Balanced threshold at both starting resolutions, so the single passing repeat does not establish consistent recovery. The release unit suite passed 101 tests.

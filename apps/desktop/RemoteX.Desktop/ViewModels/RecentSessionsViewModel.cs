@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using RemoteX.Contracts.Services;
@@ -26,7 +27,13 @@ public sealed partial class RecentSessionsViewModel : ViewModelBase
         _navigateAction = navigateAction;
         _toastAction = toastAction;
 
-        _recentSessionService.HistoryChanged += async (_, _) => await LoadAsync();
+        _recentSessionService.HistoryChanged += (_, _) =>
+        {
+            if (Dispatcher.UIThread.CheckAccess())
+                _ = LoadAsync();
+            else
+                Dispatcher.UIThread.Post(() => _ = LoadAsync());
+        };
     }
 
     public async Task LoadAsync()

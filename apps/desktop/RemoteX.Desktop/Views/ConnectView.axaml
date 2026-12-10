@@ -15,47 +15,6 @@
       <Grid ColumnDefinitions="1.3*,16,0.9*" RowDefinitions="Auto">
         <controls:FloatingPanel Grid.Column="0" CornerRadius="10" SurfacePadding="24">
           <StackPanel Spacing="18">
-            <Grid ColumnDefinitions="*,Auto">
-              <StackPanel Spacing="2" Margin="0,0,12,0">
-                <TextBlock Classes="group-header" Text="SIGNALING MODE" />
-                <TextBlock Classes="muted" TextWrapping="Wrap" Text="Cloud Backend for WAN or LAN Direct on local networks." />
-              </StackPanel>
-              <ComboBox Grid.Column="1" Classes="glass-dropdown" MinWidth="205"
-                        IsEnabled="{Binding IsConnecting, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
-                        ItemsSource="{Binding ConnectionModeOptions}"
-                        SelectedItem="{Binding SelectedConnectionMode}">
-                <ComboBox.ItemTemplate>
-                  <DataTemplate>
-                    <TextBlock Text="{Binding Converter={x:Static conv:EnumDisplayConverter.Instance}}" />
-                  </DataTemplate>
-                </ComboBox.ItemTemplate>
-              </ComboBox>
-            </Grid>
-
-            <!-- Centralized Backend Device Picker -->
-            <StackPanel Spacing="8" IsVisible="{Binding IsCentralizedBackendMode}">
-              <Grid ColumnDefinitions="*,Auto">
-                <TextBlock Classes="label" Text="Account Devices" VerticalAlignment="Center" />
-                <Button Grid.Column="1" Classes="glass" Padding="10,5"
-                        IsEnabled="{Binding IsConnecting, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
-                        Command="{Binding RefreshBackendDevicesCommand}"
-                        Content="Refresh" />
-              </Grid>
-              <ComboBox Classes="glass-dropdown" HorizontalAlignment="Stretch"
-                        ItemsSource="{Binding BackendDevices}"
-                        SelectedItem="{Binding SelectedBackendDevice}">
-                <ComboBox.ItemTemplate>
-                  <DataTemplate x:DataType="contracts:BackendDeviceDto">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                      <TextBlock FontWeight="SemiBold" Text="{Binding DeviceName}" />
-                      <TextBlock FontFamily="{StaticResource MonoFont}" Classes="muted" Text="{Binding DeviceCode}" />
-                      <TextBlock FontSize="11" Text="{Binding IsOnline, StringFormat={}Online: {0}}" />
-                    </StackPanel>
-                  </DataTemplate>
-                </ComboBox.ItemTemplate>
-              </ComboBox>
-            </StackPanel>
-
             <StackPanel Spacing="6">
               <TextBlock Classes="label" Text="Remote Device ID" />
               <TextBox Classes="glass-input"
@@ -67,29 +26,11 @@
             </StackPanel>
 
             <StackPanel Spacing="6">
-                <TextBlock Classes="label" Text="Temporary Access Code" />
+                <TextBlock Classes="label" Text="Access Code or Permanent Password" />
                 <TextBox Classes="glass-input"
                          IsEnabled="{Binding IsConnecting, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
-                         PlaceholderText="K7M9-P2XQ"
+                         PlaceholderText="K7M9-P2XQ or permanent password"
                          Text="{Binding AccessCode}" />
-            </StackPanel>
-
-            <StackPanel Spacing="12" IsVisible="{Binding IsLanMode}">
-              <StackPanel Spacing="6">
-                <TextBlock Classes="label" Text="Direct LAN Endpoint (IP:Port)" />
-                <TextBox Classes="glass-input"
-                         IsEnabled="{Binding IsConnecting, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
-                         PlaceholderText="192.168.1.25:47920"
-                         Text="{Binding LanHostEndpoint}" />
-              </StackPanel>
-
-              <StackPanel Spacing="6">
-                <TextBlock Classes="label" Text="Host TLS SHA-256 Fingerprint (optional pinning)" />
-                <TextBox Classes="glass-input"
-                         IsEnabled="{Binding IsConnecting, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
-                         PlaceholderText="Paste host TLS SHA-256 fingerprint"
-                         Text="{Binding ExpectedTlsFingerprint}" />
-              </StackPanel>
             </StackPanel>
 
             <!-- Progress panel -->

@@ -29,6 +29,21 @@ public interface IPairingCodeService
     OperationResult VerifyAndConsume(string? candidateCode);
 
     /// <summary>
+    /// Gets or issues a session-scoped access code that stays active until rotated or the app closes.
+    /// </summary>
+    OperationResult<PairingCredential> GetOrIssuePersistentCredential();
+
+    /// <summary>
+    /// Rotates and issues a new session-scoped access code that stays active until closed or refreshed.
+    /// </summary>
+    OperationResult<PairingCredential> RotatePersistentCredential();
+
+    /// <summary>
+    /// Validates an incoming code against the active credential without expiring or consuming it.
+    /// </summary>
+    OperationResult VerifyPersistentCode(string? candidateCode);
+
+    /// <summary>
     /// Invalidates the current credential immediately.
     /// </summary>
     void RevokeCurrentCredential();

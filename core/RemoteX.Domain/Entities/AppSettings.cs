@@ -16,9 +16,9 @@ public sealed record AppSettings
     public AppThemePreference Theme { get; init; } = AppThemePreference.Light;
     public string Language { get; init; } = "en-US";
 
-    // Default to 2K (1440p QHD) crisp desktop detail with Quality preset; never collapses resolution unless explicitly lowered.
-    public PreferredResolution PreferredResolution { get; init; } = PreferredResolution.Qhd1440p;
-    public PreferredFrameRate PreferredFrameRate { get; init; } = PreferredFrameRate.Fps30;
+    // Default to 4K 60 FPS crisp desktop detail with Quality preset on both host and viewer.
+    public PreferredResolution PreferredResolution { get; init; } = PreferredResolution.Uhd4K;
+    public PreferredFrameRate PreferredFrameRate { get; init; } = PreferredFrameRate.Fps60;
     public VideoQualityPreset VideoQualityPreset { get; init; } = VideoQualityPreset.HighQuality;
 
     // Security
@@ -27,6 +27,7 @@ public sealed record AppSettings
     public bool RequireExplicitApproval { get; init; } = true;
     public bool SaveSessionHistory { get; init; } = true;
     public int MaxSessionHistoryEntries { get; init; } = 50;
+    public string? PermanentPasswordHash { get; init; }
 
     // Network & WebRTC (STUN / TURN / LAN / Centralized Backend)
     public SignalingConnectionMode SignalingMode { get; init; } = SignalingConnectionMode.LanDirect;
@@ -46,7 +47,7 @@ public sealed record AppSettings
     public int MaxFileTransferSizeMb { get; init; } = 500;
     public bool AllowRemoteAudioSharing { get; init; } = false;
 
-    public int SchemaVersion { get; init; } = 4;
+    public int SchemaVersion { get; init; } = 5;
 
     public static AppSettings CreateDefaults() => new();
 
@@ -55,10 +56,11 @@ public sealed record AppSettings
     /// </summary>
     public AppSettings Sanitize() => this with
     {
-        PreferredResolution = SchemaVersion < 4 && PreferredResolution == PreferredResolution.Fhd1080p
-            ? PreferredResolution.Qhd1440p
-            : PreferredResolution,
-        SchemaVersion = 4,
+        PreferredResolution = SchemaVersion < 5 ? PreferredResolution.Uhd4K : PreferredResolution,
+        PreferredFrameRate = SchemaVersion < 5 ? PreferredFrameRate.Fps60 : PreferredFrameRate,
+        VideoQualityPreset = SchemaVersion < 5 ? VideoQualityPreset.HighQuality : VideoQualityPreset,
+        SchemaVersion = 5,
+        PermanentPasswordHash = string.IsNullOrWhiteSpace(PermanentPasswordHash) ? null : PermanentPasswordHash.Trim(),
         Language = string.IsNullOrWhiteSpace(Language) ? "en-US" : Language.Trim(),
         PairingCodeExpirationMinutes = Math.Clamp(PairingCodeExpirationMinutes, 1, 60),
         RequestExpirationSeconds = Math.Clamp(RequestExpirationSeconds, 15, 120),

@@ -71,7 +71,9 @@ public sealed record WebRtcPeerStatistics(
     long RtcpNacksReceived = 0,
     long RtcpKeyFrameRequestsReceived = 0,
     int ReceivedRtpKbps = 0,
-    double? RecentVideoGapPercent = null);
+    double? RecentVideoGapPercent = null,
+    double? RtcpJitterMs = null,
+    double? RtcpRoundTripTimeMs = null);
 
 public enum WebRtcDataChannelKind
 {

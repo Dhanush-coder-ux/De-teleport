@@ -48,6 +48,7 @@ public sealed class ConnectionSession
     public bool AuthorizedByAccessCode { get; }
     public bool ControlStopped { get; set; }
     public bool ClipboardStopped { get; set; }
+    public bool AudioStopped { get; set; }
     public ConnectionQuality Quality { get; private set; }
     public DateTimeOffset? EndedAtUtc { get; private set; }
     public string? EndReason { get; private set; }

@@ -95,6 +95,24 @@ REMOTEX_API int32_t REMOTEX_CALL remotex_decoder_decode_h264(
 
 REMOTEX_API void REMOTEX_CALL remotex_decoder_destroy(void* decoderHandle);
 
+REMOTEX_API int32_t REMOTEX_CALL remotex_recorder_create(
+    const wchar_t* outputFilePath,
+    int32_t width,
+    int32_t height,
+    int32_t fps,
+    int32_t bitrateKbps,
+    void** outRecorderHandle);
+
+REMOTEX_API int32_t REMOTEX_CALL remotex_recorder_write_bgra(
+    void* recorderHandle,
+    const uint8_t* bgraData,
+    int32_t width,
+    int32_t height,
+    int32_t stride,
+    int64_t timestampHns);
+
+REMOTEX_API void REMOTEX_CALL remotex_recorder_destroy(void* recorderHandle);
+
 #ifdef __cplusplus
 }
 #endif

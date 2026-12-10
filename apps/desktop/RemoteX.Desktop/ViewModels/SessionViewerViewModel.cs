@@ -12,6 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RemoteX.Capture.Windows;
+using RemoteX.Codec;
 using RemoteX.Contracts.Engines;
 using RemoteX.Contracts.Services;
 using RemoteX.Desktop.Services;
@@ -49,6 +50,9 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     private IScreenCaptureSession? _captureSession;
     private ISignalingChannel? _lanSignaling;
     private StreamingSessionCoordinator? _streamingCoordinator;
+    private LocalMp4ScreenRecorder? _localRecorder;
+    private readonly Lock _recorderSync = new();
+    private readonly HashSet<Guid> _recordedHistorySessionIds = [];
 
     private sealed record PendingRenderFrame(byte[] Buffer, int Width, int Height, int Stride, long ReceivedTimestampTicks);
 
@@ -213,6 +217,15 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     private bool _isMorePopoverOpen;
 
     [ObservableProperty]
+    private bool _isTelemetryExpanded;
+
+    [ObservableProperty]
+    private bool _isRecording;
+
+    [ObservableProperty]
+    private string _recordingButtonLabel = "Record";
+
+    [ObservableProperty]
     private bool _isToolbarVisible = true;
 
     [ObservableProperty]
@@ -290,6 +303,7 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     public bool CanHostStopClipboard => IsStreaming && IsHostSession && IsClipboardEnabled;
     public bool CanRequestAudio => IsStreaming && IsViewerSession && !IsAudioEnabled && !IsAudioRequested;
     public bool CanHostEnableAudio => IsStreaming && IsHostSession && !IsAudioEnabled;
+    public bool CanHostStopAudio => IsStreaming && IsHostSession && IsAudioEnabled;
     public bool CanViewerMuteAudio => IsStreaming && IsViewerSession && IsAudioEnabled;
     public string AudioMuteButtonLabel => IsAudioMuted ? "Unmute" : "Mute Audio";
     public bool HasMultipleMonitors => MonitorOptions.Count > 1;
@@ -392,13 +406,14 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
         ApplyAudioPermissionState(RemoteAudioShareState.Disabled, "Remote system audio disabled by default.");
         IsAudioMuted = false;
         AudioVolume = 1.0;
+        IsTelemetryExpanded = false;
         FileTransfers.Clear();
         IsFileTransferPanelOpen = false;
 
         AppSettings settings = _settingsService.CurrentSettings;
-        SelectedResolution = settings.PreferredResolution == PreferredResolution.Fhd1080p
-            ? PreferredResolution.Fhd1080p
-            : PreferredResolution.Hd720p;
+        SelectedResolution = settings.PreferredResolution == PreferredResolution.Auto
+            ? PreferredResolution.Uhd4K
+            : settings.PreferredResolution;
         SelectedFrameRate = settings.PreferredFrameRate == PreferredFrameRate.Fps60
             ? PreferredFrameRate.Fps60
             : PreferredFrameRate.Fps30;
@@ -461,6 +476,11 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
 
     public void DetachSession()
     {
+        if (_session is { } activeSession)
+        {
+            _ = RecordCompletedSessionIfNeededAsync(activeSession, "Session closed.");
+        }
+
         _sessionLifecycleCts?.Cancel();
         _sessionLifecycleCts?.Dispose();
         _sessionLifecycleCts = null;
@@ -649,6 +669,7 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     [RelayCommand]
     public async Task StopStreamingAsync()
     {
+        await StopLocalRecordingAsync();
         StreamingSessionCoordinator? coord = _streamingCoordinator;
         _streamingCoordinator = null;
         IsStreaming = false;
@@ -823,8 +844,8 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
             PacketLossIndicator = snap.HasVideoReceptionReport && (IsHostSession || snap.ReceivedRtpKbps > 0)
                 ? $"{snap.PacketLossPercent:F1}%"
                 : "—";
-            RttIndicator = snap.RoundTripTimeMs > 0 ? $"{snap.RoundTripTimeMs:F1} ms (control)" : "—";
-            JitterIndicator = snap.HasRtpJitter ? $"{snap.JitterMs:F1} ms" : "—";
+            RttIndicator = snap.RtcpRoundTripTimeMs is double rtt ? $"{rtt:F1} ms (RTCP)" : snap.RoundTripTimeMs > 0 ? $"{snap.RoundTripTimeMs:F1} ms (control)" : "—";
+            JitterIndicator = snap.RtcpJitterMs is double jitter ? $"{jitter:F1} ms (RTCP)" : "—";
             ConnectionTypeIndicator = snap.ConnectionState == WebRtcConnectionState.Connected
                 ? (snap.IsTurnRelayActive ? "TURN Relay" : "Direct")
                 : snap.ConnectionState.ToString();
@@ -887,16 +908,10 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
 
     private void OnCoordinatorControlPermissionRequested(object? sender, string message)
     {
-        Dispatcher.UIThread.Post(async () =>
+        Dispatcher.UIThread.Post(() =>
         {
             if (!IsHostSession || _streamingCoordinator is null)
             {
-                return;
-            }
-
-            if (_session?.AuthorizedByAccessCode == true)
-            {
-                await _streamingCoordinator.DenyRemoteControlAsync("Remote control was stopped by the host.");
                 return;
             }
 
@@ -948,16 +963,10 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
 
     private void OnCoordinatorClipboardPermissionRequested(object? sender, string message)
     {
-        Dispatcher.UIThread.Post(async () =>
+        Dispatcher.UIThread.Post(() =>
         {
             if (!IsHostSession || _streamingCoordinator is null)
             {
-                return;
-            }
-
-            if (_session?.AuthorizedByAccessCode == true)
-            {
-                await _streamingCoordinator.DenyClipboardSyncAsync("Clipboard synchronization was stopped by the host.");
                 return;
             }
 
@@ -1024,7 +1033,7 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
 
     private void OnCoordinatorAudioPermissionRequested(object? sender, string message)
     {
-        Dispatcher.UIThread.Post(async () =>
+        Dispatcher.UIThread.Post(() =>
         {
             if (!IsHostSession || _streamingCoordinator is null)
             {
@@ -1032,14 +1041,6 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
             }
 
             bool settingAllows = _settingsService.CurrentSettings.AllowRemoteAudioSharing;
-            if (_session?.AuthorizedByAccessCode == true)
-            {
-                if (settingAllows)
-                    await _streamingCoordinator.GrantAudioAsync("System audio is enabled in host settings.");
-                else
-                    await _streamingCoordinator.DenyAudioAsync("System audio is disabled in host settings.");
-                return;
-            }
             string warning = settingAllows
                 ? "Allowing streams live host system audio (48 kHz Opus over DTLS-SRTP) for this session only. Click Stop Audio at any time to stop immediately."
                 : "Note: Remote system audio is blocked by default in Settings. Approving enables system audio streaming for this session only.";
@@ -1327,6 +1328,7 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanHostStopClipboard));
         OnPropertyChanged(nameof(CanRequestAudio));
         OnPropertyChanged(nameof(CanHostEnableAudio));
+        OnPropertyChanged(nameof(CanHostStopAudio));
         OnPropertyChanged(nameof(CanViewerMuteAudio));
         OnPropertyChanged(nameof(AudioMuteButtonLabel));
         OnPropertyChanged(nameof(HasMultipleMonitors));
@@ -1555,6 +1557,7 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanHostStopClipboard));
         OnPropertyChanged(nameof(CanRequestAudio));
         OnPropertyChanged(nameof(CanHostEnableAudio));
+        OnPropertyChanged(nameof(CanHostStopAudio));
         OnPropertyChanged(nameof(CanViewerMuteAudio));
         OnPropertyChanged(nameof(IsClipboardStatusOnly));
         OnPropertyChanged(nameof(IsAudioStatusOnly));
@@ -1643,6 +1646,96 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     }
 
     [RelayCommand]
+    private void ToggleTelemetryExpanded() => IsTelemetryExpanded = !IsTelemetryExpanded;
+
+    [RelayCommand]
+    private async Task ToggleRecordingAsync()
+    {
+        if (IsRecording)
+        {
+            string? savedPath = await StopLocalRecordingAsync();
+            if (!string.IsNullOrWhiteSpace(savedPath))
+            {
+                _toastAction($"Screen recording saved locally: {savedPath}", false);
+            }
+            return;
+        }
+
+        if (!IsStreaming)
+        {
+            _toastAction("Start or connect to a stream before recording.", true);
+            return;
+        }
+
+        IFileDialogService? dialogService = _serviceProvider.GetService<IFileDialogService>();
+        string? folder = dialogService is not null
+            ? await dialogService.PickFolderAsync("Choose Folder to Save Local Recording")
+            : null;
+        if (string.IsNullOrWhiteSpace(folder))
+        {
+            return;
+        }
+
+        try
+        {
+            Directory.CreateDirectory(folder);
+            string filePath = Path.Combine(folder, $"DeTele-Recording-{DateTime.Now:yyyyMMdd-HHmmss}.mp4");
+            int width = PreviewPixelWidth > 0 ? PreviewPixelWidth : 1920;
+            int height = PreviewPixelHeight > 0 ? PreviewPixelHeight : 1080;
+            var recorder = LocalMp4ScreenRecorder.Start(filePath, width, height, (int)SelectedFrameRate);
+            lock (_recorderSync)
+            {
+                _localRecorder = recorder;
+            }
+            IsRecording = true;
+            RecordingButtonLabel = "Stop Rec";
+            _toastAction($"Recording locally to {Path.GetFileName(filePath)}", false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to start local screen recording.");
+            _toastAction($"Could not start recording: {ex.Message}", true);
+        }
+    }
+
+    private async Task<string?> StopLocalRecordingAsync()
+    {
+        LocalMp4ScreenRecorder? recorder;
+        lock (_recorderSync)
+        {
+            recorder = _localRecorder;
+            _localRecorder = null;
+        }
+
+        if (recorder is null)
+        {
+            IsRecording = false;
+            RecordingButtonLabel = "Record";
+            return null;
+        }
+
+        string path = recorder.OutputFilePath;
+        try
+        {
+            await recorder.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Error finalizing screen recording.");
+        }
+        finally
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                IsRecording = false;
+                RecordingButtonLabel = "Record";
+            });
+        }
+
+        return path;
+    }
+
+    [RelayCommand]
     private void SetFitToWindow() => IsActualSizeView = false;
 
     [RelayCommand]
@@ -1706,7 +1799,15 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     }
 
     private void OnRemoteFrameDecoded(object? sender, ICapturedFrame frame)
-        => EnqueueFrameForUiRender(frame, isStreamingFrame: true);
+    {
+        LocalMp4ScreenRecorder? recorder;
+        lock (_recorderSync)
+        {
+            recorder = _localRecorder;
+        }
+        recorder?.EnqueueFrame(frame.PlaneData.Span, frame.Width, frame.Height, frame.Stride);
+        EnqueueFrameForUiRender(frame, isStreamingFrame: true);
+    }
 
     private void OnRemoteSignalingDisconnected(object? sender, string reason)
     {
@@ -2203,21 +2304,60 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
             }
             else
             {
-                // Viewer LAN session managed outside local incoming RequestService
+                ConnectionSession completedSession = _session;
+                string completedOutcome = disconnectNotice ?? "Session ended.";
+
+                // Viewer / centralized WAN session managed outside local incoming RequestService
                 if (_stateService.CanTransitionTo(ConnectionState.Disconnecting))
                 {
-                    _stateService.TransitionTo(ConnectionState.Disconnecting, "Disconnecting LAN viewer session");
-                    _stateService.TransitionTo(ConnectionState.Online, "LAN viewer session ended");
+                    _stateService.TransitionTo(ConnectionState.Disconnecting, "Disconnecting session");
+                    _stateService.TransitionTo(ConnectionState.Online, "Session ended");
                 }
 
                 DetachSession();
                 LanViewerSessionDisconnected?.Invoke(this, EventArgs.Empty);
                 _toastAction(disconnectNotice ?? "Remote WebRTC session disconnected.", false);
+                await RecordCompletedSessionIfNeededAsync(completedSession, completedOutcome);
             }
         }
         finally
         {
             Interlocked.Exchange(ref _isDisconnecting, 0);
+        }
+    }
+
+    private async Task RecordCompletedSessionIfNeededAsync(ConnectionSession session, string outcome)
+    {
+        lock (_recordedHistorySessionIds)
+        {
+            if (!_recordedHistorySessionIds.Add(session.SessionId))
+            {
+                return;
+            }
+        }
+
+        IRecentSessionService? recentService = _serviceProvider.GetService<IRecentSessionService>();
+        if (recentService is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var record = new RecentSessionRecord(
+                session.SessionId,
+                session.RemoteDeviceId,
+                session.RemoteDeviceInfo?.DisplayName ?? $"Device {session.RemoteDeviceId}",
+                session.Direction,
+                session.StartedAtUtc,
+                session.EndedAtUtc ?? _timeProvider.GetUtcNow(),
+                string.IsNullOrWhiteSpace(outcome) ? "Session ended." : outcome,
+                session.IsMockSession);
+            await recentService.RecordAsync(record);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Failed to save session history record for {SessionId}.", session.SessionId);
         }
     }
 }

@@ -53,8 +53,7 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
 
     private long _lastSentRtpTimestamp = -1;
     private long _lastSentCaptureTicks;
-    private long _bytesSentWindow;
-    private long _bytesReceivedWindow;
+    private uint _previousSentOctets;
     private long _receivedRtpPayloadWindow;
     private long _observedVideoPacketsWindow;
     private long _videoGapsWindow;
@@ -78,6 +77,9 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
     private int _nackBurstCounter;
     private ushort _lastRecvVideoSeq;
     private bool _hasRecvVideoSeq;
+    private ulong _recvVideoSeqMask;
+    private uint? _currentVideoUnitTimestamp;
+    private ushort _currentVideoUnitStartSeq;
     private EncodedVideoPacket? _reconstructedVideo;
     private uint? _damagedVideoTimestamp;
     private bool _receiverAwaitingIdr;
@@ -87,12 +89,15 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
     private long _rtcpNacksReceived;
     private long _rtcpKeyFrameRequestsReceived;
     private long _lastReceptionReportTicks;
+    private double _reportJitterMs;
+    private double? _reportRttMs;
     private long _lastValidPongTicks;
     private long _outstandingPingTicks;
     private const int PacingThresholdKbps = 1000;
-    private const int LargePacedFrameBytes = 8_000;
+    private const int LargePacedFrameBytes = 80_000;
     private int _videoTargetKbps;
     private bool _largePacedFrameInFlight;
+    private long _videoChainEpoch;
     private int _traceRecoveryIdr;
     private long _recoveryDrainDeadlineTicks;
     private uint? _explicitVideoRtpTimestamp;
@@ -118,6 +123,7 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
     {
         lock (_videoQueueLock)
         {
+            Interlocked.Increment(ref _videoChainEpoch);
             Interlocked.Add(ref _framesDroppedTotal, _pendingVideoQueue.Count);
             _pendingVideoQueue.Clear();
             _senderAwaitingKeyFrame = true;
@@ -251,7 +257,13 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
             _connectionEstablishmentMs = 0;
             _lastRttMs = 0;
             _lastPacketLossPercent = 0;
+            _previousSentOctets = 0;
+            _receivedRtpPayloadWindow = 0;
+            _lastReceptionReportTicks = 0;
+            _reportRttMs = null;
             _hasRecvVideoSeq = false;
+            _recvVideoSeqMask = 0;
+            _currentVideoUnitTimestamp = null;
             _nackBurstCounter = 0;
             _lastKeyFrameSignalTicks = 0;
             _lastRtcpPliSentTicks = 0;
@@ -439,6 +451,7 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
 
                 EncodedVideoPacket packet;
                 long enqueuedAt;
+                long frameEpoch;
                 lock (_videoQueueLock)
                 {
                     if (!_pendingVideoQueue.TryDequeue(out var item))
@@ -447,6 +460,7 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
                     }
 
                     (packet, enqueuedAt) = item;
+                    frameEpoch = Interlocked.Read(ref _videoChainEpoch);
                     if (_pendingVideoQueue.Count > 0)
                     {
                         _videoQueueSignal.Writer.TryWrite(true);
@@ -486,7 +500,7 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
 
                 uint durationRtp = (uint)Math.Clamp(duration, 1, int.MaxValue);
                 int targetKbps = Volatile.Read(ref _videoTargetKbps);
-                bool pace = targetKbps is > 0 and <= PacingThresholdKbps;
+                bool pace = targetKbps > 0 && (targetKbps <= PacingThresholdKbps || payload.Length >= LargePacedFrameBytes);
                 if (!pace && _explicitVideoRtpTimestamp is null)
                 {
                     pc.SendVideo(durationRtp, payload);
@@ -519,7 +533,7 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
                                 await Task.Delay(Stopwatch.GetElapsedTime(now, deadline), ct).ConfigureAwait(false);
                             }
                         }
-                        await SendH264AccessUnitAsync(stream, payload, timestamp, pace ? targetKbps : 0, ct).ConfigureAwait(false);
+                        await SendH264AccessUnitAsync(stream, payload, timestamp, pace ? targetKbps : 0, frameEpoch, ct).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -543,7 +557,6 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
 
                 lock (_sync)
                 {
-                    _bytesSentWindow += payload.Length;
                     _sentFramesWindow++;
                     _sendQueueWaitMs = queueWaitMs;
                 }
@@ -564,11 +577,15 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
     }
 
     private async Task SendH264AccessUnitAsync(
-        VideoStream stream, byte[] accessUnit, uint timestamp, int targetKbps, CancellationToken ct)
+        VideoStream stream, byte[] accessUnit, uint timestamp, int targetKbps, long frameEpoch, CancellationToken ct)
     {
         const int maxPayload = 1200;
         int payloadType = stream.GetSendingFormat().ID;
-        int wireRateKbps = targetKbps == 0 ? 0 : Math.Max(550, targetKbps * 13 / 10);
+        int wireRateKbps = targetKbps <= 0
+            ? 0
+            : targetKbps <= PacingThresholdKbps
+                ? Math.Max(660, Math.Min(680, targetKbps * 13 / 10))
+                : Math.Max(2200, targetKbps * 14 / 10);
         if (wireRateKbps == 0)
         {
             _nextVideoPacketTicks = 0;
@@ -602,11 +619,33 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
             {
                 long now = Stopwatch.GetTimestamp();
                 // Allow a small burst while accounting for IP, UDP, RTP and SRTP overhead.
-                long burstTicks = 3600L * 8 * Stopwatch.Frequency / (wireRateKbps * 1000L);
+                long burstTicks = 4200L * 8 * Stopwatch.Frequency / (wireRateKbps * 1000L);
                 long due = _nextVideoPacketTicks - burstTicks;
                 if (due > now)
                 {
-                    await Task.Delay(Stopwatch.GetElapsedTime(now, due), ct).ConfigureAwait(false);
+                    TimeSpan wait = Stopwatch.GetElapsedTime(now, due);
+                    if (wait.TotalMilliseconds <= 3.0)
+                    {
+                        // Smooth high-bitrate (>=2.5 Mbps) microbursts without 15.6ms Task.Delay quantization or CPU spin
+                        while (Stopwatch.GetTimestamp() < due)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            if (Interlocked.Read(ref _videoChainEpoch) != frameEpoch)
+                            {
+                                return;
+                            }
+                            Thread.Yield();
+                        }
+                    }
+                    else
+                    {
+                        TimeSpan delay = wait.TotalMilliseconds > 15.0 ? wait - TimeSpan.FromMilliseconds(2) : wait;
+                        await Task.Delay(delay, ct).ConfigureAwait(false);
+                    }
+                }
+                if (Interlocked.Read(ref _videoChainEpoch) != frameEpoch)
+                {
+                    return;
                 }
                 long bytesOnWire = rtpPayload.Length + 60;
                 _nextVideoPacketTicks = Math.Max(now, _nextVideoPacketTicks)
@@ -729,6 +768,8 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
         double setupMs;
         bool isTurnRelay;
         bool hasVideoReceptionReport;
+        double? reportJitterMs;
+        double? reportRttMs;
         bool hasRtpJitter;
         double sendQueueWaitMs;
         int sendQueueDepth;
@@ -740,7 +781,11 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
         lock (_sync)
         {
             elapsedSeconds = Math.Max(0.1, Stopwatch.GetElapsedTime(_lastStatsTimestampTicks, nowTicks).TotalSeconds);
-            bytesWindow = _role == WebRtcPeerRole.HostSender ? _bytesSentWindow : _bytesReceivedWindow;
+            uint sentOctets = _peerConnection?.VideoRtcpSession?.OctetsSentCount ?? 0;
+            bytesWindow = _role == WebRtcPeerRole.HostSender
+                ? unchecked(sentOctets - _previousSentOctets)
+                : _receivedRtpPayloadWindow;
+            _previousSentOctets = sentOctets;
             receivedRtpPayloadWindow = _receivedRtpPayloadWindow;
             recentVideoGapPercent = _observedVideoPacketsWindow >= 12
                 ? 100.0 * _videoGapsWindow / (_observedVideoPacketsWindow + _videoGapsWindow)
@@ -755,11 +800,11 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
             framesDropped = Interlocked.Read(ref _framesDroppedTotal);
             hasVideoReceptionReport = _lastReceptionReportTicks != 0 &&
                 Stopwatch.GetElapsedTime(_lastReceptionReportTicks, nowTicks).TotalSeconds <= 15;
+            reportJitterMs = hasVideoReceptionReport ? _reportJitterMs : null;
+            reportRttMs = hasVideoReceptionReport ? _reportRttMs : null;
             hasRtpJitter = _hasRtpJitter && Stopwatch.GetElapsedTime(_lastPacketArrivalTicks, nowTicks).TotalSeconds <= 5;
             jitterMs = hasRtpJitter ? _jitterMs : 0;
             sendQueueWaitMs = sentFrames > 0 ? _sendQueueWaitMs : 0;
-            _bytesSentWindow = 0;
-            _bytesReceivedWindow = 0;
             _sentFramesWindow = 0;
             _reconstructedFramesWindow = 0;
             _lastStatsTimestampTicks = nowTicks;
@@ -791,7 +836,7 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
             RoundTripTimeMs: rttMs,
             PacketLossPercent: lossPct,
             VideoBitrateKbps: bitrateKbps,
-            DecodedFps: _role == WebRtcPeerRole.HostSender ? sendFps : recvFps,
+            DecodedFps: double.NaN, // Decoding is measured downstream in the session coordinator.
             SelectedCandidatePairType: candType,
             RtpSendFps: sendFps,
             RtpReceiveFps: recvFps,
@@ -813,7 +858,9 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
             RtcpNacksReceived: Interlocked.Read(ref _rtcpNacksReceived),
             RtcpKeyFrameRequestsReceived: Interlocked.Read(ref _rtcpKeyFrameRequestsReceived),
             ReceivedRtpKbps: (int)Math.Round(receivedRtpPayloadWindow * 8.0 / (elapsedSeconds * 1000.0)),
-            RecentVideoGapPercent: recentVideoGapPercent));
+            RecentVideoGapPercent: recentVideoGapPercent,
+            RtcpJitterMs: reportJitterMs,
+            RtcpRoundTripTimeMs: reportRttMs));
     }
 
     private void FlushPendingRemoteCandidates(RTCPeerConnection pc)
@@ -968,7 +1015,6 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
         // completing packet. Check its sequence before delivery to the decoder.
         lock (_sync)
         {
-            _bytesReceivedWindow += frame.Length;
             _reconstructedFramesWindow++;
             _reconstructedVideo = new EncodedVideoPacket(
                 frame, timestamp, ContainsH264Idr(frame), VideoCodecKind.H264,
@@ -1043,6 +1089,8 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
                 _jitterMs = 0;
                 _hasRtpJitter = false;
                 _hasRecvVideoSeq = false;
+                _recvVideoSeqMask = 0;
+                _currentVideoUnitTimestamp = null;
                 _damagedVideoTimestamp = null;
                 _receiverAwaitingIdr = true;
             }
@@ -1053,69 +1101,112 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
             EncodedVideoPacket? frame = _reconstructedVideo;
             _reconstructedVideo = null;
             ushort delta = _hasRecvVideoSeq ? unchecked((ushort)(seq - _lastRecvVideoSeq)) : (ushort)1;
-            if (delta == 0 || delta > 30000)
+            ushort behind = _hasRecvVideoSeq ? unchecked((ushort)(_lastRecvVideoSeq - seq)) : (ushort)0;
+            bool reorderedRecent = _hasRecvVideoSeq && delta > 30000 && behind is >= 1 and < 64;
+            if (delta == 0 || (delta > 30000 && !reorderedRecent))
             {
-                // Duplicate or stale reordered packet.
+                // Duplicate or very stale packet.
                 return;
             }
 
-            _hasRecvVideoSeq = true;
+            if (_currentVideoUnitTimestamp != rtpPacket.Header.Timestamp)
+            {
+                _currentVideoUnitTimestamp = rtpPacket.Header.Timestamp;
+                _currentVideoUnitStartSeq = seq;
+            }
+            else if (reorderedRecent && unchecked((short)(seq - _currentVideoUnitStartSeq)) < 0)
+            {
+                _currentVideoUnitStartSeq = seq;
+            }
+
             uint payloadBytes = rtpPacket.GetPayloadLength();
             _observedVideoPacketsWindow++;
             _receivedRtpPayloadWindow += payloadBytes;
-            congestion = ObserveSlowAccessUnit(arrival, payloadBytes,
-                priorTimestamp == rtpPacket.Header.Timestamp && delta == 1, priorArrivalTicks)
-                ?? ObserveShortVideoSample(arrival, payloadBytes, delta - 1);
-            if (delta > 1)
-            {
-                int gap = delta - 1;
-                Interlocked.Add(ref _packetGaps, gap);
-                _videoGapsWindow += gap;
-                // A missing packet before the SPS/AUD that opens a new access unit
-                // belongs to the old chain. Subsequent gaps inside this unit still invalidate it.
-                if (priorTimestamp == rtpPacket.Header.Timestamp || !StartsH264AccessUnit(rtpPacket))
-                {
-                    _damagedVideoTimestamp = rtpPacket.Header.Timestamp;
-                }
-                _receiverAwaitingIdr = true;
 
-                if (delta < 512 && (_lastRtcpNackSentTicks == 0 ||
-                    Stopwatch.GetElapsedTime(_lastRtcpNackSentTicks, arrival).TotalMilliseconds >= 80))
+            if (reorderedRecent)
+            {
+                // Late/reordered packet inside the 64-packet sliding window: mark received and avoid IDR lockout
+                _recvVideoSeqMask |= 1UL << behind;
+                if (frame is not null && frame.TimestampRtp == rtpPacket.Header.Timestamp &&
+                    !HasMissingSequenceRange(_currentVideoUnitStartSeq, _lastRecvVideoSeq, _recvVideoSeqMask))
                 {
-                    missingSeq = unchecked((ushort)(_lastRecvVideoSeq + 1));
-                    missingBlp = (ushort)((1 << Math.Min(16, gap - 1)) - 1);
-                    _lastRtcpNackSentTicks = arrival;
-                    shouldSendNack = true;
+                    if (frame.IsKeyFrame || !_receiverAwaitingIdr)
+                    {
+                        ready = frame;
+                        _receiverAwaitingIdr = false;
+                        _damagedVideoTimestamp = null;
+                    }
                 }
             }
-
-            _lastRecvVideoSeq = seq;
-            if (frame is not null && frame.TimestampRtp == rtpPacket.Header.Timestamp)
+            else
             {
-                bool damaged = _damagedVideoTimestamp == rtpPacket.Header.Timestamp;
-                if (!damaged && (frame.IsKeyFrame || !_receiverAwaitingIdr))
+                _hasRecvVideoSeq = true;
+                congestion = ObserveSlowAccessUnit(arrival, payloadBytes,
+                    priorTimestamp == rtpPacket.Header.Timestamp && delta == 1, priorArrivalTicks)
+                    ?? ObserveShortVideoSample(arrival, payloadBytes, delta - 1);
+
+                if (delta > 1)
                 {
-                    if (_receiverAwaitingIdr)
+                    int gap = delta - 1;
+                    _recvVideoSeqMask = delta >= 64 ? 1UL : ((_recvVideoSeqMask << delta) | 1UL);
+                    bool majorLoss = gap >= 16 || (frame is not null && HasMissingSequenceRange(_currentVideoUnitStartSeq, seq, _recvVideoSeqMask));
+                    if (majorLoss || frame is null)
                     {
-                        _logger.LogInformation("Video recovery IDR admitted: RTP {Timestamp}, {Bytes} bytes",
-                            frame.TimestampRtp, frame.Payload.Length);
+                        Interlocked.Add(ref _packetGaps, gap);
+                        _videoGapsWindow += gap;
+                        if (priorTimestamp == rtpPacket.Header.Timestamp || !StartsH264AccessUnit(rtpPacket))
+                        {
+                            _damagedVideoTimestamp = rtpPacket.Header.Timestamp;
+                        }
+                        if (gap >= 3 || _damagedVideoTimestamp == rtpPacket.Header.Timestamp)
+                        {
+                            _receiverAwaitingIdr = true;
+                        }
                     }
-                    ready = frame;
-                    _receiverAwaitingIdr = false;
-                    _damagedVideoTimestamp = null;
+
+                    if (delta < 512 && (_lastRtcpNackSentTicks == 0 ||
+                        Stopwatch.GetElapsedTime(_lastRtcpNackSentTicks, arrival).TotalMilliseconds >= 60))
+                    {
+                        missingSeq = unchecked((ushort)(_lastRecvVideoSeq + 1));
+                        missingBlp = (ushort)((1 << Math.Min(16, gap - 1)) - 1);
+                        _lastRtcpNackSentTicks = arrival;
+                        shouldSendNack = true;
+                    }
                 }
                 else
                 {
-                    if (frame.IsKeyFrame)
+                    _recvVideoSeqMask = (_recvVideoSeqMask << 1) | 1UL;
+                }
+
+                _lastRecvVideoSeq = seq;
+                if (frame is not null && frame.TimestampRtp == rtpPacket.Header.Timestamp)
+                {
+                    bool windowClean = !HasMissingSequenceRange(_currentVideoUnitStartSeq, seq, _recvVideoSeqMask);
+                    bool damaged = _damagedVideoTimestamp == rtpPacket.Header.Timestamp && !windowClean;
+                    if (!damaged && (frame.IsKeyFrame || !_receiverAwaitingIdr))
                     {
-                        _logger.LogInformation("Video recovery IDR discarded after a packet gap: RTP {Timestamp}", frame.TimestampRtp);
+                        if (_receiverAwaitingIdr)
+                        {
+                            _logger.LogInformation("Video recovery IDR admitted: RTP {Timestamp}, {Bytes} bytes",
+                                frame.TimestampRtp, frame.Payload.Length);
+                        }
+                        ready = frame;
+                        _receiverAwaitingIdr = false;
+                        _damagedVideoTimestamp = null;
                     }
-                    Interlocked.Increment(ref _framesDroppedTotal);
+                    else
+                    {
+                        if (frame.IsKeyFrame)
+                        {
+                            _logger.LogInformation("Video recovery IDR discarded after a packet gap: RTP {Timestamp}", frame.TimestampRtp);
+                        }
+                        Interlocked.Increment(ref _framesDroppedTotal);
+                    }
                 }
             }
 
             if (_receiverAwaitingIdr && (_lastGapRecoveryTicks == 0 ||
-                Stopwatch.GetElapsedTime(_lastGapRecoveryTicks, arrival).TotalMilliseconds >= 900))
+                Stopwatch.GetElapsedTime(_lastGapRecoveryTicks, arrival).TotalMilliseconds >= 180))
             {
                 _lastGapRecoveryTicks = arrival;
                 shouldRequestRecovery = true;
@@ -1213,6 +1304,24 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
         return new VideoCongestionNotice(received, 0);
     }
 
+    private static bool HasMissingSequenceRange(ushort startSeq, ushort highestSeq, ulong recvMask)
+    {
+        int span = unchecked((ushort)(highestSeq - startSeq));
+        if (span <= 0)
+        {
+            return false;
+        }
+        int check = Math.Min(span, 63);
+        for (int i = 0; i <= check; i++)
+        {
+            if ((recvMask & (1UL << i)) == 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private bool CanSendCongestionNotice(long now) =>
         _lastCongestionNoticeSentTicks == 0 ||
         Stopwatch.GetElapsedTime(_lastCongestionNoticeSentTicks, now).TotalMilliseconds >= 350;
@@ -1233,7 +1342,7 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
         _shortSampleGaps += gaps;
         double elapsedMs = Stopwatch.GetElapsedTime(_shortSampleStartTicks, now).TotalMilliseconds;
         int gapPercent = (int)(100L * _shortSampleGaps / (_shortSamplePackets + (long)_shortSampleGaps));
-        bool severeBurst = elapsedMs >= 48 && _shortSamplePackets >= 5 && _shortSampleGaps >= 16 && gapPercent >= 55;
+        bool severeBurst = elapsedMs >= 32 && _shortSamplePackets >= 4 && _shortSampleGaps >= 12 && gapPercent >= 50;
         if (elapsedMs < 200 && !severeBurst)
         {
             return null;
@@ -1431,6 +1540,18 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
 
         lock (_sync)
         {
+            // The H.264 RTP clock runs at 90 kHz. LSR and DLSR use units of 1/65536 second.
+            _reportJitterMs = sample.Jitter / 90.0;
+            _reportRttMs = null;
+            if (_role == WebRtcPeerRole.HostSender && sample.LastSenderReportTimestamp != 0)
+            {
+                uint arrival = unchecked((uint)(RTCPSession.DateTimeToNtpTimestamp(DateTime.UtcNow) >> 16));
+                int elapsed = unchecked((int)(arrival - sample.LastSenderReportTimestamp - sample.DelaySinceLastSenderReport));
+                if (elapsed >= 0)
+                {
+                    _reportRttMs = elapsed * (1000.0 / 65536);
+                }
+            }
             _lastPacketLossPercent = sample.FractionLost * (100.0 / 256);
             _lastReceptionReportTicks = Stopwatch.GetTimestamp();
         }

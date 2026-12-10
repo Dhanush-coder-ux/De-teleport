@@ -197,6 +197,91 @@ public sealed class PairingCodeService : IPairingCodeService
         }
     }
 
+    public OperationResult<PairingCredential> GetOrIssuePersistentCredential()
+    {
+        PairingCredential issued;
+        bool changed = false;
+
+        lock (_sync)
+        {
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            if (_currentCredential is not null && !_currentCredential.IsConsumed &&
+                _currentCredential.ExpiresAtUtc == DateTimeOffset.MaxValue)
+            {
+                return OperationResult<PairingCredential>.Success(_currentCredential);
+            }
+
+            issued = new PairingCredential(Guid.NewGuid(), PairingCode.GenerateRandom(), now, DateTimeOffset.MaxValue);
+            _currentCredential = issued;
+            changed = true;
+        }
+
+        if (changed)
+        {
+            _logger.LogInformation("Issued session-persistent pairing credential {CredentialId}", issued.CredentialId);
+            CredentialChanged?.Invoke(this, issued);
+        }
+
+        return OperationResult<PairingCredential>.Success(issued);
+    }
+
+    public OperationResult<PairingCredential> RotatePersistentCredential()
+    {
+        PairingCredential issued;
+        lock (_sync)
+        {
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            _currentCredential?.Revoke(now);
+            issued = new PairingCredential(Guid.NewGuid(), PairingCode.GenerateRandom(), now, DateTimeOffset.MaxValue);
+            _currentCredential = issued;
+        }
+
+        _logger.LogInformation("Rotated session-persistent pairing credential {CredentialId}", issued.CredentialId);
+        CredentialChanged?.Invoke(this, issued);
+        return OperationResult<PairingCredential>.Success(issued);
+    }
+
+    public OperationResult VerifyPersistentCode(string? candidateCode)
+    {
+        if (string.IsNullOrWhiteSpace(candidateCode))
+        {
+            return OperationResult.Failure(
+                ErrorCode.PairingCodeMissing,
+                "Access code was not provided.",
+                "Please enter the session access code or permanent password.");
+        }
+
+        if (!PairingCode.TryParse(candidateCode, out PairingCode parsedCandidate))
+        {
+            return OperationResult.Failure(
+                ErrorCode.InvalidPairingCode,
+                "Invalid access code format.",
+                "The access code or password is invalid.");
+        }
+
+        lock (_sync)
+        {
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            if (_currentCredential is null || !_currentCredential.IsActive(now))
+            {
+                return OperationResult.Failure(
+                    ErrorCode.PairingCodeExpired,
+                    "No active session access code exists.",
+                    "The access code is inactive.");
+            }
+
+            if (!_currentCredential.Code.ConstantTimeEquals(parsedCandidate))
+            {
+                return OperationResult.Failure(
+                    ErrorCode.InvalidPairingCode,
+                    "Access code verification failed.",
+                    "The access code is incorrect.");
+            }
+        }
+
+        return OperationResult.Success();
+    }
+
     private PairingCredential IssueNewCredentialInternal(DateTimeOffset now)
     {
         int ttlMinutes = _settingsService.CurrentSettings.Sanitize().PairingCodeExpirationMinutes;

@@ -59,6 +59,26 @@ public sealed class AvaloniaFileDialogService : IFileDialogService
         });
     }
 
+    public async Task<string?> PickFolderAsync(string title, CancellationToken cancellationToken = default)
+    {
+        return await Dispatcher.UIThread.InvokeAsync(async () =>
+        {
+            IStorageProvider? provider = ResolveStorageProvider();
+            if (provider is null)
+            {
+                return null;
+            }
+
+            IReadOnlyList<IStorageFolder> folders = await provider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = title,
+                AllowMultiple = false
+            }).ConfigureAwait(true);
+
+            return folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
+        });
+    }
+
     private static IStorageProvider? ResolveStorageProvider()
     {
         if (global::Avalonia.Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop &&

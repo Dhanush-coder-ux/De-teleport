@@ -1,8 +1,10 @@
 using System.Collections.ObjectModel;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using RemoteX.Contracts.Services;
 using RemoteX.Core.Results;
+using RemoteX.Core.Security;
 using RemoteX.Domain.Entities;
 using RemoteX.Domain.Enums;
 using RemoteX.Domain.ValueObjects;
@@ -47,16 +49,28 @@ public sealed partial class HomeViewModel : ViewModelBase
     private string _pairingCodeText = "---- ----";
 
     [ObservableProperty]
-    private string _pairingExpiryText = "Generating...";
+    private string _pairingExpiryText = "Active until closed";
 
     [ObservableProperty]
     private bool _isCodeConsumed;
+
+    [ObservableProperty]
+    private string _permanentPasswordInput = string.Empty;
+
+    [ObservableProperty]
+    private bool _hasPermanentPassword;
+
+    [ObservableProperty]
+    private string _permanentPasswordStatusText = "Not set";
 
     [ObservableProperty]
     private ConnectionState _connectionState = ConnectionState.Offline;
 
     [ObservableProperty]
     private string _connectionStateLabel = "Offline";
+
+    [ObservableProperty]
+    private string _availabilityButtonLabel = "Go Online";
 
     [ObservableProperty]
     private string _targetDeviceIdInput = string.Empty;
@@ -108,7 +122,14 @@ public sealed partial class HomeViewModel : ViewModelBase
 
         _pairingCodeService.CredentialChanged += (_, _) => RefreshCredentialDisplay();
         _stateService.StateChanged += (_, args) => UpdateState(args.NewState);
-        _recentSessionService.HistoryChanged += async (_, _) => await LoadRecentPreviewAsync();
+        _recentSessionService.HistoryChanged += (_, _) =>
+        {
+            if (Dispatcher.UIThread.CheckAccess())
+                _ = LoadRecentPreviewAsync();
+            else
+                Dispatcher.UIThread.Post(() => _ = LoadRecentPreviewAsync());
+        };
+        _settingsService.SettingsChanged += (_, _) => RefreshPermanentPasswordState();
     }
 
     public bool IsOnline => ConnectionState != ConnectionState.Offline;
@@ -123,26 +144,31 @@ public sealed partial class HomeViewModel : ViewModelBase
             DeviceAlias = idResult.Value.DeviceAlias;
         }
 
-        _pairingCodeService.GetOrIssueActiveCredential();
+        _pairingCodeService.GetOrIssuePersistentCredential();
         RefreshCredentialDisplay();
+        RefreshPermanentPasswordState();
         UpdateState(_stateService.CurrentState);
+        await LoadRecentPreviewAsync();
     }
 
     public void RefreshCountdownTick()
     {
         PairingCredential? credential = _pairingCodeService.CurrentCredential;
-        DateTimeOffset now = _timeProvider.GetUtcNow();
-
-        if (credential is null || credential.IsConsumed || credential.IsExpired(now))
+        if (credential is null || credential.IsConsumed)
         {
-            // Auto-issue fresh credential when old one expires and no session/request is holding it
             if (ConnectionState == ConnectionState.Online)
             {
-                _pairingCodeService.GetOrIssueActiveCredential();
+                _pairingCodeService.GetOrIssuePersistentCredential();
             }
         }
 
         RefreshCredentialDisplay();
+    }
+
+    private void RefreshPermanentPasswordState()
+    {
+        HasPermanentPassword = !string.IsNullOrWhiteSpace(_settingsService.CurrentSettings.PermanentPasswordHash);
+        PermanentPasswordStatusText = HasPermanentPassword ? "Permanent password active" : "Not configured";
     }
 
     private void RefreshCredentialDisplay()
@@ -151,28 +177,14 @@ public sealed partial class HomeViewModel : ViewModelBase
         if (credential is null)
         {
             PairingCodeText = "---- ----";
-            PairingExpiryText = "No active code";
+            PairingExpiryText = "Inactive";
             IsCodeConsumed = false;
             return;
         }
 
-        DateTimeOffset now = _timeProvider.GetUtcNow();
         PairingCodeText = credential.Code.ExposeFormatted();
-        IsCodeConsumed = credential.IsConsumed;
-
-        if (credential.IsConsumed)
-        {
-            PairingExpiryText = "Used (single-use) — click refresh for a new code";
-        }
-        else if (credential.IsExpired(now))
-        {
-            PairingExpiryText = "Expired — regenerating...";
-        }
-        else
-        {
-            TimeSpan remaining = credential.GetRemainingLifetime(now);
-            PairingExpiryText = $"Expires in {(int)remaining.TotalMinutes:D2}:{remaining.Seconds:D2}";
-        }
+        IsCodeConsumed = false;
+        PairingExpiryText = "Active until De-Tele closes";
     }
 
     private void UpdateState(ConnectionState state)
@@ -181,17 +193,18 @@ public sealed partial class HomeViewModel : ViewModelBase
         OnPropertyChanged(nameof(DisplayConnectionState));
         ConnectionStateLabel = DisplayConnectionState switch
         {
-            ConnectionState.Offline when _usesOnlineDevice && state == ConnectionState.Online => "Online signaling unavailable",
+            ConnectionState.Offline when _usesOnlineDevice && state == ConnectionState.Online => "Signaling Offline",
             ConnectionState.Offline => "Offline",
-            ConnectionState.Online => "Online — Ready for connections",
+            ConnectionState.Online => "Online",
             ConnectionState.Connecting => "Connecting...",
             ConnectionState.AwaitingApproval => "Awaiting Approval",
-            ConnectionState.Connected => "Connected (Active Session)",
+            ConnectionState.Connected => "Connected",
             ConnectionState.Reconnecting => "Reconnecting...",
             ConnectionState.Disconnecting => "Disconnecting...",
-            ConnectionState.Failed => "Connection Failed",
+            ConnectionState.Failed => "Failed",
             _ => state.ToString()
         };
+        AvailabilityButtonLabel = IsOnline ? "Go Offline" : "Go Online";
         OnPropertyChanged(nameof(IsOnline));
     }
 
@@ -244,23 +257,61 @@ public sealed partial class HomeViewModel : ViewModelBase
     private async Task CopyPairingCodeAsync()
     {
         PairingCredential? current = _pairingCodeService.CurrentCredential;
-        if (current is null || !current.IsActive(_timeProvider.GetUtcNow()))
+        if (current is null || current.IsConsumed)
         {
-            _pairingCodeService.RotateCredential();
+            _pairingCodeService.GetOrIssuePersistentCredential();
             current = _pairingCodeService.CurrentCredential;
         }
 
         string code = current?.Code.ExposeFormatted() ?? string.Empty;
-        OperationResult result = await _clipboardService.CopyTextAsync(code, "Temporary Access Code");
-        _toastAction(result.IsSuccess ? "Temporary access code copied to clipboard." : result.Error!.DisplayMessage, result.IsFailure);
+        OperationResult result = await _clipboardService.CopyTextAsync(code, "Access Code");
+        _toastAction(result.IsSuccess ? "Access code copied to clipboard." : result.Error!.DisplayMessage, result.IsFailure);
     }
 
     [RelayCommand]
     private void RegeneratePairingCode()
     {
-        _pairingCodeService.RotateCredential();
+        _pairingCodeService.RotatePersistentCredential();
         RefreshCredentialDisplay();
-        _toastAction("Generated a new single-use access code.", false);
+        _toastAction("Generated a new session access code.", false);
+    }
+
+    [RelayCommand]
+    private async Task SavePermanentPasswordAsync()
+    {
+        if (!PermanentPasswordHasher.TryHashPassword(PermanentPasswordInput, out string? hash, out string? error))
+        {
+            _toastAction(error ?? "Invalid password.", true);
+            return;
+        }
+
+        var res = await _settingsService.UpdateAsync(s => s with { PermanentPasswordHash = hash });
+        if (res.IsSuccess)
+        {
+            PermanentPasswordInput = string.Empty;
+            RefreshPermanentPasswordState();
+            _toastAction("Permanent password saved.", false);
+        }
+        else
+        {
+            _toastAction(res.Error?.DisplayMessage ?? "Could not save permanent password.", true);
+        }
+    }
+
+    [RelayCommand]
+    private async Task ClearPermanentPasswordAsync()
+    {
+        var res = await _settingsService.UpdateAsync(s => s with { PermanentPasswordHash = null });
+        if (res.IsSuccess)
+        {
+            PermanentPasswordInput = string.Empty;
+            RefreshPermanentPasswordState();
+            _toastAction("Permanent password cleared.", false);
+        }
+        else
+        {
+            _toastAction(res.Error?.DisplayMessage ?? "Could not clear permanent password.", true);
+        }
     }
 
     [RelayCommand]

@@ -35,6 +35,7 @@ public sealed class UiRedesignViewModelTests
     {
         public Task<string?> PickOpenFileAsync(string title, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
         public Task<string?> PickSaveFileAsync(string title, string suggestedFileName, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
+        public Task<string?> PickFolderAsync(string title, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
     }
 
     private sealed class FakeThemeService : IThemeService
@@ -235,10 +236,10 @@ public sealed class UiRedesignViewModelTests
             Assert.Equal("Lab PC", mainVm.MyDevicesViewModel.NewDeviceLabel);
             Assert.Equal("Testing machine", mainVm.MyDevicesViewModel.NewDeviceNotes);
 
-            // Verify WAN defaults & 2K/4K resolution options
+            // Verify WAN defaults & 4K60 options
             var defaults = AppSettings.CreateDefaults();
-            Assert.Equal(PreferredResolution.Qhd1440p, defaults.PreferredResolution);
-            Assert.Equal(PreferredFrameRate.Fps30, defaults.PreferredFrameRate);
+            Assert.Equal(PreferredResolution.Uhd4K, defaults.PreferredResolution);
+            Assert.Equal(PreferredFrameRate.Fps60, defaults.PreferredFrameRate);
             Assert.Equal(VideoQualityPreset.HighQuality, defaults.VideoQualityPreset);
 
             PreferredResolution[] expectedResolutions =
@@ -262,5 +263,39 @@ public sealed class UiRedesignViewModelTests
             await sp.DisposeAsync();
             try { Directory.Delete(tempDir, recursive: true); } catch { /* best effort cleanup */ }
         }
+    }
+
+    [Fact]
+    public void PersistentCode_And_PermanentPasswordHasher_WorkAndVerify()
+    {
+        Assert.True(RemoteX.Core.Security.PermanentPasswordHasher.TryHashPassword("MySecret#2026", out string? hash, out string? error));
+        Assert.Null(error);
+        Assert.False(string.IsNullOrWhiteSpace(hash));
+        Assert.True(RemoteX.Core.Security.PermanentPasswordHasher.Verify("MySecret#2026", hash));
+        Assert.False(RemoteX.Core.Security.PermanentPasswordHasher.Verify("WrongPass", hash));
+
+        var pairing = new RemoteX.Application.Services.PairingCodeService(
+            new PersistentCodeTestSettingsService(),
+            TimeProvider.System,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<RemoteX.Application.Services.PairingCodeService>.Instance);
+        var persistent = pairing.GetOrIssuePersistentCredential();
+        Assert.True(persistent.IsSuccess);
+        Assert.Equal(DateTimeOffset.MaxValue, persistent.Value!.ExpiresAtUtc);
+        string code = persistent.Value!.Code.ExposeFormatted();
+        Assert.True(pairing.VerifyPersistentCode(code).IsSuccess);
+        // Persistent code stays valid across multiple connections until rotated or closed
+        Assert.True(pairing.VerifyPersistentCode(code).IsSuccess);
+    }
+
+    private sealed class PersistentCodeTestSettingsService : ISettingsService
+    {
+        public AppSettings CurrentSettings { get; } = AppSettings.CreateDefaults();
+        public event EventHandler<AppSettings>? SettingsChanged { add { } remove { } }
+        public Task<RemoteX.Core.Results.OperationResult<AppSettings>> LoadAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(RemoteX.Core.Results.OperationResult<AppSettings>.Success(CurrentSettings));
+        public Task<RemoteX.Core.Results.OperationResult<AppSettings>> UpdateAsync(Func<AppSettings, AppSettings> updater, CancellationToken cancellationToken = default)
+            => Task.FromResult(RemoteX.Core.Results.OperationResult<AppSettings>.Success(updater(CurrentSettings)));
+        public Task<RemoteX.Core.Results.OperationResult<AppSettings>> ResetToDefaultsAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(RemoteX.Core.Results.OperationResult<AppSettings>.Success(AppSettings.CreateDefaults()));
     }
 }

@@ -145,4 +145,25 @@ internal static class NativeCodecInterop
 
     [DllImport(LibraryName, CallingConvention = CallingConvention.StdCall)]
     internal static extern void remotex_decoder_destroy(IntPtr decoderHandle);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.StdCall, CharSet = CharSet.Unicode)]
+    internal static extern int remotex_recorder_create(
+        string outputFilePath,
+        int width,
+        int height,
+        int fps,
+        int bitrateKbps,
+        out IntPtr outRecorderHandle);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.StdCall)]
+    internal static extern int remotex_recorder_write_bgra(
+        IntPtr recorderHandle,
+        IntPtr bgraData,
+        int width,
+        int height,
+        int stride,
+        long timestampHns);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.StdCall)]
+    internal static extern void remotex_recorder_destroy(IntPtr recorderHandle);
 }

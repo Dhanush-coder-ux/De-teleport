@@ -229,11 +229,6 @@
       <views:IncomingRequestOverlay DataContext="{Binding ActiveIncomingRequest}" />
     </Panel>
 
-    <!-- Incoming Remote Control / Permission Dialog Overlay -->
-    <Panel IsVisible="{Binding ActiveControlRequest, Converter={x:Static ObjectConverters.IsNotNull}}">
-      <views:RemoteControlRequestOverlay DataContext="{Binding ActiveControlRequest}" />
-    </Panel>
-
     <controls:FloatingPanel IsVisible="{Binding ShowSignIn}" Width="448" CornerRadius="10"
                            HorizontalAlignment="Center" VerticalAlignment="Center" SurfacePadding="30">
       <StackPanel Spacing="16">

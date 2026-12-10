@@ -50,7 +50,7 @@
             Stretch="{Binding VideoStretch}"
             HorizontalAlignment="Center"
             VerticalAlignment="Center"
-            RenderOptions.BitmapInterpolationMode="HighQuality" />
+            RenderOptions.BitmapInterpolationMode="MediumQuality" />
       </Border>
     </ScrollViewer>
 
@@ -191,14 +191,29 @@
             </StackPanel>
           </Button>
 
-          <!-- More Toggle -->
+          <!-- File Share Toggle -->
           <Button Classes="hud-btn"
+                  ToolTip.Tip="Share File"
                   Classes.active="{Binding IsMorePopoverOpen}"
                   Command="{Binding ToggleMorePopoverCommand}">
             <StackPanel Orientation="Horizontal" Spacing="5">
-              <PathIcon Data="{StaticResource IconMore}" Width="13" Height="13" />
-              <TextBlock FontSize="12.5" Text="More" />
-              <PathIcon Data="{StaticResource IconChevronDown}" Width="10" Height="10" />
+              <PathIcon Data="{StaticResource IconFile}" Width="13" Height="13" />
+              <TextBlock FontSize="12.5" Text="Files" />
+            </StackPanel>
+          </Button>
+
+          <!-- Local Screen Record Toggle -->
+          <Button Classes="hud-btn"
+                  ToolTip.Tip="Record remote screen to a local folder"
+                  Classes.active="{Binding IsRecording}"
+                  Classes.danger="{Binding IsRecording}"
+                  Command="{Binding ToggleRecordingCommand}">
+            <StackPanel Orientation="Horizontal" Spacing="5">
+              <PathIcon Data="{StaticResource IconRecord}" Width="13" Height="13"
+                        IsVisible="{Binding !IsRecording}" />
+              <PathIcon Data="{StaticResource IconStop}" Width="12" Height="12"
+                        IsVisible="{Binding IsRecording}" />
+              <TextBlock FontSize="12.5" Text="{Binding RecordingButtonLabel}" />
             </StackPanel>
           </Button>
 
@@ -247,10 +262,29 @@
         <ScrollViewer MaxHeight="650" HorizontalScrollBarVisibility="Disabled">
           <StackPanel Spacing="11">
 
-            <!-- Group: Session Telemetry -->
+            <!-- Group: Session Telemetry (Collapsible, default closed) -->
             <StackPanel Spacing="6">
-              <TextBlock Classes="group-header" Text="SESSION TELEMETRY" />
-              <Border Classes="glass-well" Padding="11,9">
+              <Button Classes="subtle"
+                      Padding="4,2"
+                      HorizontalAlignment="Stretch"
+                      HorizontalContentAlignment="Stretch"
+                      Command="{Binding ToggleTelemetryExpandedCommand}">
+                <Grid ColumnDefinitions="*,Auto,Auto">
+                  <TextBlock Classes="group-header" Text="SESSION TELEMETRY" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Classes="muted" FontSize="11" Margin="0,0,6,0"
+                             VerticalAlignment="Center"
+                             Text="{Binding FpsIndicator}" />
+                  <PathIcon Grid.Column="2"
+                            Data="{StaticResource IconChevronRight}"
+                            Width="10" Height="10"
+                            IsVisible="{Binding !IsTelemetryExpanded}" />
+                  <PathIcon Grid.Column="2"
+                            Data="{StaticResource IconChevronDown}"
+                            Width="10" Height="10"
+                            IsVisible="{Binding IsTelemetryExpanded}" />
+                </Grid>
+              </Button>
+              <Border Classes="glass-well" Padding="11,9" IsVisible="{Binding IsTelemetryExpanded}">
                 <StackPanel Spacing="5">
                   <Grid ColumnDefinitions="*,Auto">
                     <TextBlock FontWeight="SemiBold" FontSize="12.5" Text="{Binding StatusLabel}" />
@@ -271,62 +305,91 @@
 
             <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
 
-            <!-- Group: Input -->
-            <StackPanel Spacing="7">
+            <!-- Group: Permissions & Input (Streamer manages on/off; Controller sees Request options) -->
+            <StackPanel Spacing="8">
               <Grid ColumnDefinitions="Auto,*">
-                <TextBlock Classes="group-header" Text="INPUT" VerticalAlignment="Center" />
+                <TextBlock Classes="group-header" Text="PERMISSIONS &amp; INPUT" VerticalAlignment="Center" />
                 <TextBlock Grid.Column="1" FontSize="11.5" Classes="muted" HorizontalAlignment="Right"
                            Margin="12,0,0,0" TextTrimming="CharacterEllipsis" Text="{Binding ActiveInputModeText}" />
               </Grid>
 
-              <WrapPanel Orientation="Horizontal">
-                <Button Classes="primary" Margin="0,0,6,4"
-                        IsVisible="{Binding CanRequestControl}"
-                        Command="{Binding RequestRemoteControlCommand}"
-                        Content="Request Control" />
-                <Button Classes="glass" Margin="0,0,6,4"
-                        IsVisible="{Binding CanReleaseControl}"
-                        Command="{Binding ReleaseRemoteControlCommand}"
-                        Content="Release Control" />
-                <Button Classes="danger" Margin="0,0,6,4"
-                        IsVisible="{Binding CanHostStopControl}"
-                        Command="{Binding StopRemoteControlCommand}"
-                        Content="Stop Remote Control" />
-                <Button Classes="glass" Margin="0,0,6,4"
-                        IsVisible="{Binding CanHostEnableControl}"
-                        Command="{Binding GrantRemoteControlCommand}"
-                        Content="Allow Control" />
-              </WrapPanel>
-
-              <Grid ColumnDefinitions="*,10,*">
-                <Border Grid.Column="0" Classes="glass-well" Padding="11,7">
-                  <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock FontSize="12.5" VerticalAlignment="Center" Text="Mouse" />
-                    <ToggleButton Grid.Column="1" Classes="glass-toggle" IsChecked="{Binding IsViewerMouseInputEnabled}" />
-                  </Grid>
-                </Border>
-                <Border Grid.Column="2" Classes="glass-well" Padding="11,7">
-                  <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock FontSize="12.5" VerticalAlignment="Center" Text="Keyboard" />
-                    <ToggleButton Grid.Column="1" Classes="glass-toggle" IsChecked="{Binding IsViewerKeyboardInputEnabled}" />
-                  </Grid>
-                </Border>
-              </Grid>
-
-              <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding IsViewerSession}">
+              <!-- Streamer (Host) toggles -->
+              <StackPanel Spacing="7" IsVisible="{Binding IsHostSession}">
                 <WrapPanel Orientation="Horizontal">
-                  <Button Classes="glass" Margin="0,0,6,0" Padding="9,4" FontSize="12"
-                          Command="{Binding SendTaskManagerShortcutCommand}"
-                          Content="Ctrl+Shift+Esc" />
-                  <Button Classes="glass" Margin="0,0,6,0" Padding="9,4" FontSize="12"
-                          Command="{Binding SendAltTabShortcutCommand}"
-                          Content="Alt+Tab" />
-                  <Button Classes="subtle" Padding="9,4" FontSize="12"
-                          Command="{Binding ReleaseKeysCommand}"
-                          Content="Release Keys" />
+                  <Button Classes="glass" Margin="0,0,6,4"
+                          IsVisible="{Binding CanHostEnableControl}"
+                          Command="{Binding GrantRemoteControlCommand}"
+                          Content="Allow Control" />
+                  <Button Classes="danger" Margin="0,0,6,4"
+                          IsVisible="{Binding CanHostStopControl}"
+                          Command="{Binding StopRemoteControlCommand}"
+                          Content="Stop Control" />
+                  <Button Classes="glass" Margin="0,0,6,4"
+                          IsVisible="{Binding CanHostEnableClipboard}"
+                          Command="{Binding GrantClipboardSyncCommand}"
+                          Content="Enable Clipboard" />
+                  <Button Classes="danger" Margin="0,0,6,4"
+                          IsVisible="{Binding CanHostStopClipboard}"
+                          Command="{Binding StopClipboardSyncCommand}"
+                          Content="Stop Clipboard" />
+                  <Button Classes="glass" Margin="0,0,6,4"
+                          IsVisible="{Binding CanHostEnableAudio}"
+                          Command="{Binding GrantRemoteAudioCommand}"
+                          Content="Enable Audio" />
+                  <Button Classes="danger" Margin="0,0,6,4"
+                          IsVisible="{Binding CanHostStopAudio}"
+                          Command="{Binding StopRemoteAudioCommand}"
+                          Content="Stop Audio" />
                 </WrapPanel>
-                <TextBlock Grid.Column="1" FontSize="11" Classes="muted" VerticalAlignment="Center" Text="{Binding InputLatencyDetail}" />
-              </Grid>
+
+                <Grid ColumnDefinitions="*,10,*">
+                  <Border Grid.Column="0" Classes="glass-well" Padding="11,7">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock FontSize="12.5" VerticalAlignment="Center" Text="Mouse" />
+                      <ToggleButton Grid.Column="1" Classes="glass-toggle" IsChecked="{Binding IsViewerMouseInputEnabled}" />
+                    </Grid>
+                  </Border>
+                  <Border Grid.Column="2" Classes="glass-well" Padding="11,7">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock FontSize="12.5" VerticalAlignment="Center" Text="Keyboard" />
+                      <ToggleButton Grid.Column="1" Classes="glass-toggle" IsChecked="{Binding IsViewerKeyboardInputEnabled}" />
+                    </Grid>
+                  </Border>
+                </Grid>
+              </StackPanel>
+
+              <!-- Controller (Viewer) Request options only -->
+              <StackPanel Spacing="7" IsVisible="{Binding IsViewerSession}">
+                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                  <Button Classes="primary" Margin="0,0,6,4"
+                          IsVisible="{Binding CanRequestControl}"
+                          Command="{Binding RequestRemoteControlCommand}"
+                          Content="Request Control" />
+                  <Button Classes="glass" Margin="0,0,6,4"
+                          IsVisible="{Binding CanRequestClipboard}"
+                          Command="{Binding RequestClipboardSyncCommand}"
+                          Content="Request Clipboard" />
+                  <Button Classes="glass" Margin="0,0,6,4"
+                          IsVisible="{Binding CanRequestAudio}"
+                          Command="{Binding RequestRemoteAudioCommand}"
+                          Content="Request Audio" />
+                </WrapPanel>
+                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center"
+                           IsVisible="{Binding CanViewerMuteAudio}">
+                  <Button Classes="glass" Margin="0,0,8,0"
+                          Command="{Binding ToggleAudioMuteCommand}"
+                          Content="{Binding AudioMuteButtonLabel}" />
+                  <Slider Margin="2,0,8,0"
+                          Width="140"
+                          Minimum="0"
+                          Maximum="1"
+                          Value="{Binding AudioVolume, Mode=TwoWay}"
+                          VerticalAlignment="Center" />
+                </WrapPanel>
+                <TextBlock FontSize="11.5" Classes="muted" Text="{Binding ControlStatusLabel}" />
+                <TextBlock FontSize="11.5" Classes="muted" Text="{Binding ClipboardStatusLabel}" />
+                <TextBlock FontSize="11.5" Classes="muted" Text="{Binding AudioStatusLabel}" />
+              </StackPanel>
             </StackPanel>
 
             <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
@@ -423,19 +486,18 @@
         </ScrollViewer>
       </controls:GlassPopover>
 
-      <!-- Expandable More GlassPopover -->
-      <controls:GlassPopover Width="440"
+      <!-- Expandable File Share GlassPopover -->
+      <controls:GlassPopover Width="420"
                              CornerRadius="20"
                              SurfacePadding="18"
                              HorizontalAlignment="Center"
                              IsVisible="{Binding IsMorePopoverOpen}">
-        <ScrollViewer MaxHeight="540" HorizontalScrollBarVisibility="Disabled">
-          <StackPanel Spacing="14">
-
+        <ScrollViewer MaxHeight="480" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Spacing="12">
             <!-- Group: File Transfer -->
             <StackPanel Spacing="8">
               <Grid ColumnDefinitions="*,Auto">
-                <TextBlock Classes="group-header" Text="FILE TRANSFER (SHA-256)" VerticalAlignment="Center" />
+                <TextBlock Classes="group-header" Text="FILE SHARE (SHA-256)" VerticalAlignment="Center" />
                 <Button Grid.Column="1" Classes="primary" Padding="10,5" FontSize="12"
                         IsVisible="{Binding IsStreaming}"
                         Command="{Binding SendFileCommand}"
@@ -474,97 +536,6 @@
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
-            </StackPanel>
-
-            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
-
-            <!-- Group: Clipboard -->
-            <StackPanel Spacing="8">
-              <Grid ColumnDefinitions="*,Auto">
-                <TextBlock Classes="group-header" Text="CLIPBOARD SYNCHRONIZATION" VerticalAlignment="Center" />
-                <TextBlock Grid.Column="1" FontSize="11.5" Classes="muted" Text="{Binding ClipboardStatusLabel}" />
-              </Grid>
-              <WrapPanel Orientation="Horizontal">
-                <Button Classes="glass" Margin="0,0,6,0"
-                        IsVisible="{Binding CanRequestClipboard}"
-                        Command="{Binding RequestClipboardSyncCommand}"
-                        Content="Request Clipboard" />
-                <Button Classes="glass" Margin="0,0,6,0"
-                        IsVisible="{Binding CanHostEnableClipboard}"
-                        Command="{Binding GrantClipboardSyncCommand}"
-                        Content="Enable Clipboard" />
-                <Button Classes="danger"
-                        IsVisible="{Binding IsClipboardEnabled}"
-                        Command="{Binding StopClipboardSyncCommand}"
-                        Content="Stop Clipboard" />
-              </WrapPanel>
-              <TextBlock FontSize="11.5" Classes="muted"
-                         IsVisible="{Binding IsClipboardStatusOnly}"
-                         Text="Clipboard sharing actions unlock when media stream connects." />
-            </StackPanel>
-
-            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
-
-            <!-- Group: Remote System Audio -->
-            <StackPanel Spacing="8">
-              <Grid ColumnDefinitions="*,Auto">
-                <TextBlock Classes="group-header" Text="REMOTE SYSTEM AUDIO" VerticalAlignment="Center" />
-                <TextBlock Grid.Column="1" FontSize="11.5" Classes="muted" Text="{Binding AudioStatusLabel}" />
-              </Grid>
-              <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <Button Classes="glass" Margin="0,0,6,4"
-                        IsVisible="{Binding CanRequestAudio}"
-                        Command="{Binding RequestRemoteAudioCommand}"
-                        Content="Request Audio" />
-                <Button Classes="glass" Margin="0,0,6,4"
-                        IsVisible="{Binding CanHostEnableAudio}"
-                        Command="{Binding GrantRemoteAudioCommand}"
-                        Content="Enable Audio" />
-                <Button Classes="glass" Margin="0,0,6,4"
-                        IsVisible="{Binding CanViewerMuteAudio}"
-                        Command="{Binding ToggleAudioMuteCommand}"
-                        Content="{Binding AudioMuteButtonLabel}" />
-                <Slider IsVisible="{Binding CanViewerMuteAudio}"
-                        Margin="2,0,8,4"
-                        Width="120"
-                        Minimum="0"
-                        Maximum="1"
-                        Value="{Binding AudioVolume, Mode=TwoWay}"
-                        VerticalAlignment="Center" />
-                <Button Classes="danger" Margin="0,0,0,4"
-                        IsVisible="{Binding IsAudioEnabled}"
-                        Command="{Binding StopRemoteAudioCommand}"
-                        Content="Stop Audio" />
-              </WrapPanel>
-              <TextBlock FontSize="11.5" Classes="muted"
-                         IsVisible="{Binding IsAudioStatusOnly}"
-                         Text="Remote system audio routing unlocks when media stream connects." />
-            </StackPanel>
-
-            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
-
-            <!-- Group: Session Info & Actions -->
-            <StackPanel Spacing="8">
-              <TextBlock Classes="group-header" Text="SESSION &amp; SECURITY" />
-              <Border Classes="glass-well" Padding="12,10">
-                <StackPanel Spacing="4">
-                  <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock FontWeight="SemiBold" Text="{Binding RemoteDisplayName}" />
-                    <TextBlock Grid.Column="1" Classes="muted" FontFamily="{StaticResource MonoFont}" FontSize="12" Text="{Binding RemoteDeviceId}" />
-                  </Grid>
-                  <TextBlock FontSize="12" Classes="muted" Text="{Binding DirectionLabel}" />
-                  <TextBlock FontSize="12" Classes="muted" Text="{Binding CaptureStatusText}" TextWrapping="Wrap" />
-                </StackPanel>
-              </Border>
-              <WrapPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button Classes="glass" Margin="0,0,8,0"
-                        Command="{Binding ReturnToDashboardCommand}"
-                        Content="Show Dashboard" />
-                <Button Classes="danger"
-                        IsVisible="{Binding HasActiveRemoteSession}"
-                        Command="{Binding DisconnectCommand}"
-                        Content="End Session" />
-              </WrapPanel>
             </StackPanel>
           </StackPanel>
         </ScrollViewer>

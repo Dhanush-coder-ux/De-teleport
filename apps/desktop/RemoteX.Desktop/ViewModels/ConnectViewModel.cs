@@ -164,9 +164,14 @@ public sealed partial class ConnectViewModel : ViewModelBase
 
         RemoteDeviceId = normalizedId.Value;
 
-        if (!PairingCode.TryParse(AccessCode, out var pairingCode))
+        string trimmedSecret = (AccessCode ?? string.Empty).Trim();
+        string? normalizedSecret = PairingCode.TryParse(trimmedSecret, out var pairingCode)
+            ? pairingCode.ExposeCompact()
+            : trimmedSecret.Length >= 4 ? trimmedSecret : null;
+
+        if (normalizedSecret is null)
         {
-            ErrorMessage = "Enter the 8-character temporary access code from the remote device.";
+            ErrorMessage = "Enter the session access code or permanent password from the remote device.";
             return;
         }
 
@@ -174,47 +179,8 @@ public sealed partial class ConnectViewModel : ViewModelBase
 
         try
         {
-            if (IsCentralizedBackendMode)
-            {
-                await ConnectViaCentralizedBackendAsync(normalizedId, pairingCode);
-                return;
-            }
-
-            if (!string.IsNullOrWhiteSpace(LanHostEndpoint))
-            {
-                await ConnectViaLanTlsAsync(normalizedId);
-                return;
-            }
-
-            ProgressMessage = $"Initiating connection request to {RemoteDeviceId}...";
-
-            void OnRequestUpdated(object? sender, ConnectionRequestEventArgs args)
-            {
-                if (args.Request.Direction == ConnectionDirection.Outgoing)
-                {
-                    _activeOutgoingRequestId = args.Request.RequestId;
-                }
-            }
-
-            _requestService.RequestUpdated += OnRequestUpdated;
-            try
-            {
-                var result = await _requestService.RequestOutgoingConnectionAsync(RemoteDeviceId, AccessCode);
-                if (result.IsFailure)
-                {
-                    ErrorMessage = result.Error!.DisplayMessage;
-                    ProgressMessage = string.Empty;
-                    return;
-                }
-
-                AccessCode = string.Empty;
-                ProgressMessage = "Connection approved. Opening session viewer...";
-                _toastAction($"Connected to {RemoteDeviceId}.", false);
-            }
-            finally
-            {
-                _requestService.RequestUpdated -= OnRequestUpdated;
-            }
+            await ConnectViaCentralizedBackendAsync(normalizedId, normalizedSecret);
+            return;
         }
         finally
         {
@@ -320,7 +286,7 @@ public sealed partial class ConnectViewModel : ViewModelBase
         }
     }
 
-    private async Task ConnectViaCentralizedBackendAsync(DeviceId targetId, PairingCode pairingCode)
+    private async Task ConnectViaCentralizedBackendAsync(DeviceId targetId, string accessSecret)
     {
         if (!_backendAuth.IsAuthenticated)
         {
@@ -358,7 +324,7 @@ public sealed partial class ConnectViewModel : ViewModelBase
             _backendDevices.CurrentDevice.Id,
             hostDeviceCode: targetId.Value,
             cancellationToken: ct,
-            accessCode: pairingCode.ExposeCompact());
+            accessCode: accessSecret);
 
         if (sessionRes.IsFailure || sessionRes.Value is null)
         {

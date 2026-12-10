@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using RemoteX.Contracts.Engines;
 using RemoteX.Contracts.Services;
+using RemoteX.Core.Security;
 using RemoteX.Desktop.Services;
 using RemoteX.Domain.Entities;
 using RemoteX.Domain.Enums;
@@ -567,11 +568,13 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
                 return;
             }
 
-            if (invite.ExpiresAtUtc <= _timeProvider.GetUtcNow() ||
-                _pairingCodes.VerifyAndConsume(invite.AccessCode).IsFailure)
+            bool authorizedByCodeOrPassword =
+                _pairingCodes.VerifyPersistentCode(invite.AccessCode).IsSuccess ||
+                PermanentPasswordHasher.Verify(invite.AccessCode, _settingsService.CurrentSettings.PermanentPasswordHash);
+            if (!authorizedByCodeOrPassword)
             {
                 await _backendSessions.RejectSessionAsync(
-                    invite.SessionId, _backendDevices.CurrentDevice?.Id, "Access code is missing, invalid, or expired.");
+                    invite.SessionId, _backendDevices.CurrentDevice?.Id, "Access code or permanent password is missing or invalid.");
                 return;
             }
 

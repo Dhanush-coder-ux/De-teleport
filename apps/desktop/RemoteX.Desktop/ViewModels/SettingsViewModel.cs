@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using RemoteX.Contracts.Services;
+using RemoteX.Core.Security;
 using RemoteX.Desktop.Services;
 using RemoteX.Domain.Entities;
 using RemoteX.Domain.Enums;
@@ -32,17 +33,26 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [ObservableProperty]
     private string _selectedLanguage = "English (US)";
 
-    // Display (WAN-optimized default: 720p @ 30 FPS Balanced; UI restricted to 720p/1080p)
+    // Display (WAN-optimized default: 4K @ 60 FPS Quality)
     [ObservableProperty]
-    private PreferredResolution _selectedResolution = PreferredResolution.Hd720p;
+    private PreferredResolution _selectedResolution = PreferredResolution.Uhd4K;
 
     [ObservableProperty]
-    private PreferredFrameRate _selectedFrameRate = PreferredFrameRate.Fps30;
+    private PreferredFrameRate _selectedFrameRate = PreferredFrameRate.Fps60;
 
     [ObservableProperty]
-    private VideoQualityPreset _selectedQualityPreset = VideoQualityPreset.Balanced;
+    private VideoQualityPreset _selectedQualityPreset = VideoQualityPreset.HighQuality;
 
     // Security
+    [ObservableProperty]
+    private string _permanentPasswordInput = string.Empty;
+
+    [ObservableProperty]
+    private bool _hasPermanentPassword;
+
+    [ObservableProperty]
+    private string _permanentPasswordStatusText = "Not set";
+
     [ObservableProperty]
     private int _pairingCodeExpirationMinutes = 5;
 
@@ -172,13 +182,15 @@ public sealed partial class SettingsViewModel : ViewModelBase
         MinimizeToTray = settings.MinimizeToTray;
         SelectedTheme = settings.Theme;
         SelectedLanguage = "English (US)";
-        SelectedResolution = settings.PreferredResolution == PreferredResolution.Fhd1080p
-            ? PreferredResolution.Fhd1080p
-            : PreferredResolution.Hd720p;
+        SelectedResolution = settings.PreferredResolution == PreferredResolution.Auto
+            ? PreferredResolution.Uhd4K
+            : settings.PreferredResolution;
         SelectedFrameRate = settings.PreferredFrameRate == PreferredFrameRate.Fps60
             ? PreferredFrameRate.Fps60
             : PreferredFrameRate.Fps30;
         SelectedQualityPreset = settings.VideoQualityPreset;
+        HasPermanentPassword = !string.IsNullOrWhiteSpace(settings.PermanentPasswordHash);
+        PermanentPasswordStatusText = HasPermanentPassword ? "Active" : "Not set";
         PairingCodeExpirationMinutes = settings.PairingCodeExpirationMinutes;
         RequestExpirationSeconds = settings.RequestExpirationSeconds;
         SaveSessionHistory = settings.SaveSessionHistory;
@@ -254,7 +266,8 @@ public sealed partial class SettingsViewModel : ViewModelBase
         var result = await _settingsService.UpdateAsync(current => AppSettings.CreateDefaults() with
         {
             BackendBaseUrl = current.BackendBaseUrl,
-            SignalingMode = current.SignalingMode
+            SignalingMode = current.SignalingMode,
+            PermanentPasswordHash = current.PermanentPasswordHash
         });
         if (result.IsSuccess && result.Value is not null)
         {
@@ -264,6 +277,44 @@ public sealed partial class SettingsViewModel : ViewModelBase
         else
         {
             _toastAction(result.Error?.DisplayMessage ?? "Could not reset settings.", true);
+        }
+    }
+
+    [RelayCommand]
+    private async Task SavePermanentPasswordAsync()
+    {
+        if (!PermanentPasswordHasher.TryHashPassword(PermanentPasswordInput, out string? hash, out string? error))
+        {
+            _toastAction(error ?? "Invalid password.", true);
+            return;
+        }
+
+        var result = await _settingsService.UpdateAsync(current => current with { PermanentPasswordHash = hash });
+        if (result.IsSuccess && result.Value is not null)
+        {
+            PermanentPasswordInput = string.Empty;
+            ApplyFromModel(result.Value);
+            _toastAction("Permanent password saved.", false);
+        }
+        else
+        {
+            _toastAction(result.Error?.DisplayMessage ?? "Could not save permanent password.", true);
+        }
+    }
+
+    [RelayCommand]
+    private async Task ClearPermanentPasswordAsync()
+    {
+        var result = await _settingsService.UpdateAsync(current => current with { PermanentPasswordHash = null });
+        if (result.IsSuccess && result.Value is not null)
+        {
+            PermanentPasswordInput = string.Empty;
+            ApplyFromModel(result.Value);
+            _toastAction("Permanent password cleared.", false);
+        }
+        else
+        {
+            _toastAction(result.Error?.DisplayMessage ?? "Could not clear permanent password.", true);
         }
     }
 

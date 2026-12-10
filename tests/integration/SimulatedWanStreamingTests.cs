@@ -66,10 +66,10 @@ public sealed class SimulatedWanStreamingTests(ITestOutputHelper output)
         viewerSignaling.Peer = hostSignaling;
 
         var firstFrame = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var decodedAgeMs = new ConcurrentQueue<double>();
+        var decodedTimes = new ConcurrentQueue<(long Received, double? AgeMs)>();
         int decoded = 0;
         int unexpectedSize = 0;
-        long maxGapTicks = 0;
+        double phaseMaxGapMs = 0;
         long lastTick = 0;
         long capStartedTicks = 0;
         long firstFallbackTicks = 0;
@@ -79,16 +79,9 @@ public sealed class SimulatedWanStreamingTests(ITestOutputHelper output)
             if (frame.Width != width || frame.Height != height)
                 Interlocked.Increment(ref unexpectedSize);
             long received = Stopwatch.GetTimestamp();
-            long previous = Interlocked.Exchange(ref lastTick, received);
-            if (previous > 0 && received - previous > maxGapTicks)
-            {
-                Interlocked.Exchange(ref maxGapTicks, received - previous);
-            }
+            Interlocked.Exchange(ref lastTick, received);
             bool matchesDesktop = fixtureClock.TryRead(frame, out long captured) && captured <= received;
-            if (matchesDesktop)
-            {
-                decodedAgeMs.Enqueue(Stopwatch.GetElapsedTime(captured, received).TotalMilliseconds);
-            }
+            decodedTimes.Enqueue((received, matchesDesktop ? Stopwatch.GetElapsedTime(captured, received).TotalMilliseconds : null));
             if (Interlocked.Read(ref capStartedTicks) > 0 && frame.Width < width &&
                 Interlocked.CompareExchange(ref firstFallbackTicks, received, 0) == 0)
             {
@@ -152,9 +145,7 @@ public sealed class SimulatedWanStreamingTests(ITestOutputHelper output)
         Assert.True(firstFallbackTicks > capStartedTicks, "Viewer must decode a lower-resolution frame under the cap.");
         Assert.True(Volatile.Read(ref firstFallbackMatchesDesktop), "The first fallback frame must contain the live desktop fixture.");
         TimeSpan fallbackTime = Stopwatch.GetElapsedTime(capStartedTicks, firstFallbackTicks);
-        long trailingGap = Stopwatch.GetTimestamp() - Interlocked.Read(ref lastTick);
-        TimeSpan largestGap = TimeSpan.FromSeconds(Math.Max(Interlocked.Read(ref maxGapTicks), trailingGap) /
-            (double)Stopwatch.Frequency);
+        TimeSpan largestGap = TimeSpan.FromMilliseconds(phaseMaxGapMs);
         output.WriteLine(FormattableString.Invariant(
             $"First decoded fallback frame: {fallbackTime.TotalMilliseconds:F0} ms after cap."));
         Assert.True(fallbackTime <= TimeSpan.FromMilliseconds(2250), $"First fallback frame took {fallbackTime.TotalMilliseconds:F0} ms.");
@@ -169,8 +160,8 @@ public sealed class SimulatedWanStreamingTests(ITestOutputHelper output)
         {
             int initialFrames = Volatile.Read(ref decoded);
             long initialDrops = link.QueueDrops;
-            Interlocked.Exchange(ref maxGapTicks, 0);
-            decodedAgeMs.Clear();
+
+            decodedTimes.Clear();
             long start = Stopwatch.GetTimestamp();
             for (int i = 0; i < seconds; i++)
             {
@@ -178,9 +169,19 @@ public sealed class SimulatedWanStreamingTests(ITestOutputHelper output)
                 StreamingTelemetrySnapshot h = host.LatestTelemetry!;
                 StreamingTelemetrySnapshot v = viewer.LatestTelemetry!;
                 output.WriteLine(FormattableString.Invariant(
-                    $"{phase} {i + 1,2}s Host {h.Width}x{h.Height} cap/enc/send {h.CaptureFps:F1}/{h.EncoderFps:F1}/{h.RtpSendFps:F1} enc {h.EncodeMs:F1}ms kbps {h.EncoderTargetKbps}/{h.EncoderConfiguredKbps}/{h.BitrateKbps} | Viewer {v.Width}x{v.Height} RTP/dec {v.RtpReceiveFps:F1}/{v.DecoderFps:F1} kbps {v.BitrateKbps} RTT {v.RoundTripTimeMs:F0}ms jitter {v.JitterMs:F1}ms gaps {v.PacketGaps} lost {v.PacketLossPercent:F1}% q {v.QueueDepth} drop {v.DecoderDropped} receive/decode {v.ReceiveToDecodeMs:F1}ms | Relay drops {link.QueueDrops}"));
+                    $"{phase} {i + 1,2}s Host {h.Width}x{h.Height} cap/enc/send {h.CaptureFps:F1}/{h.EncoderFps:F1}/{h.RtpSendFps:F1} enc {h.EncodeMs:F1}ms kbps {h.EncoderTargetKbps}/{h.EncoderConfiguredKbps}/{h.BitrateKbps} | Viewer {v.Width}x{v.Height} RTP/dec {v.RtpReceiveFps:F1}/{v.DecoderFps:F1} kbps {v.BitrateKbps} control RTT {v.RoundTripTimeMs:F0}ms RTCP RTT(host) {h.RtcpRoundTripTimeMs:F1}ms RTCP jitter(viewer) {v.RtcpJitterMs:F1}ms gaps {v.PacketGaps} lost {v.PacketLossPercent:F1}% q {v.QueueDepth} drop {v.DecoderDropped} receive/decode {v.ReceiveToDecodeMs:F1}ms | Relay drops {link.QueueDrops}"));
             }
-            double[] ages = decodedAgeMs.ToArray();
+            long end = Stopwatch.GetTimestamp();
+            var frames = decodedTimes.Where(frame => frame.Received >= start && frame.Received <= end).ToArray();
+            long previous = start;
+            long maxGap = 0;
+            foreach (var frame in frames)
+            {
+                maxGap = Math.Max(maxGap, frame.Received - previous);
+                previous = frame.Received;
+            }
+            phaseMaxGapMs = Math.Max(maxGap, end - previous) * 1000.0 / Stopwatch.Frequency;
+            double[] ages = frames.Where(frame => frame.AgeMs.HasValue).Select(frame => frame.AgeMs!.Value).ToArray();
             Array.Sort(ages);
             if (ages.Length > 0)
             {
@@ -189,7 +190,7 @@ public sealed class SimulatedWanStreamingTests(ITestOutputHelper output)
             }
             double decodedFps = (Volatile.Read(ref decoded) - initialFrames) / Stopwatch.GetElapsedTime(start).TotalSeconds;
             output.WriteLine(FormattableString.Invariant(
-                $"{phase} average: {decodedFps:F1} decoded FPS; largest decoded-frame gap {Volatile.Read(ref maxGapTicks) * 1000.0 / Stopwatch.Frequency:F0} ms; relay dropped {link.QueueDrops - initialDrops} datagrams."));
+                $"{phase} average: {decodedFps:F1} decoded FPS; largest decoded-frame gap {phaseMaxGapMs:F0} ms; relay dropped {link.QueueDrops - initialDrops} datagrams."));
             return decodedFps;
         }
     }

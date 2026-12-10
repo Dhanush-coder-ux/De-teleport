@@ -69,10 +69,10 @@ public sealed class AdaptiveBitrateController
         //  1080p 30 FPS: 4-6 Mbps | 1080p 60 FPS: 6-9 Mbps
         (_minBitrateKbps, _maxBitrateKbps, int initialBitrate) = (resolution, preferredFps, qualityPreset) switch
         {
-            (PreferredResolution.Uhd4K, _, VideoQualityPreset.HighQuality) => (6000, 35000, 20000),
-            (PreferredResolution.Uhd4K, _, _) => (3000, 20000, 10000),
-            (PreferredResolution.Qhd1440p, PreferredFrameRate.Fps60, VideoQualityPreset.HighQuality) => (5500, 28000, 18000),
-            (PreferredResolution.Qhd1440p, _, VideoQualityPreset.HighQuality) => (4500, 26000, 16000),
+            (PreferredResolution.Uhd4K, _, VideoQualityPreset.HighQuality) => (6000, 35000, 12000),
+            (PreferredResolution.Uhd4K, _, _) => (3000, 20000, 9000),
+            (PreferredResolution.Qhd1440p, PreferredFrameRate.Fps60, VideoQualityPreset.HighQuality) => (5500, 28000, 12000),
+            (PreferredResolution.Qhd1440p, _, VideoQualityPreset.HighQuality) => (4500, 26000, 11000),
             (PreferredResolution.Qhd1440p, _, _) => (2500, 14000, 7500),
 
             (PreferredResolution.Hd720p, PreferredFrameRate.Fps60, VideoQualityPreset.LowBandwidth) => (1000, 4200, 3000),
@@ -93,7 +93,13 @@ public sealed class AdaptiveBitrateController
         };
 
         double turnFactor = qualityPreset == VideoQualityPreset.HighQuality ? 0.92 : 0.85;
-        _turnMaxBitrateKbps = Math.Max(_minBitrateKbps + 400, (int)Math.Round(_maxBitrateKbps * turnFactor));
+        int scaledTurn = Math.Max(_minBitrateKbps + 400, (int)Math.Round(_maxBitrateKbps * turnFactor));
+        _turnMaxBitrateKbps = resolution switch
+        {
+            PreferredResolution.Uhd4K => Math.Min(12_000, scaledTurn),
+            PreferredResolution.Qhd1440p => Math.Min(10_000, scaledTurn),
+            _ => scaledTurn
+        };
         CurrentBitrateKbps = initialBitrate;
         CurrentTargetFps = _preferredMaxFps;
         CurrentScaleFactor = 1.0;
@@ -446,8 +452,8 @@ public sealed class AdaptiveBitrateController
         int kilobitsPerFrame = _preferredResolution switch
         {
             PreferredResolution.Hd720p => 75,
-            PreferredResolution.Qhd1440p => 155,
-            PreferredResolution.Uhd4K => 320,
+            PreferredResolution.Qhd1440p => 100,
+            PreferredResolution.Uhd4K => 135,
             _ => 125
         };
         return Math.Clamp(CurrentBitrateKbps / kilobitsPerFrame, 1, _preferredMaxFps);

@@ -5,51 +5,45 @@
              xmlns:conv="using:RemoteX.Desktop.Converters"
              x:Class="RemoteX.Desktop.Views.RemoteControlRequestOverlay"
              x:DataType="vm:RemoteControlRequestViewModel">
-  <Border Background="{DynamicResource OverlayBackdropBrush}">
-    <controls:GlassPopover Width="470"
-                           CornerRadius="10"
-                           SurfacePadding="26"
-                           HorizontalAlignment="Center"
-                           VerticalAlignment="Center">
-      <StackPanel Spacing="18">
+  <Border Padding="16" Background="Transparent">
+    <Border Width="430"
+            CornerRadius="20"
+            Background="{DynamicResource FloatingGlassBrush}"
+            BorderBrush="{DynamicResource BorderStrongBrush}"
+            BorderThickness="1"
+            BoxShadow="{DynamicResource PopoverShadow}"
+            Padding="22">
+      <StackPanel Spacing="16">
         <Grid ColumnDefinitions="Auto,*">
-          <Border Width="44" Height="44" CornerRadius="12" Background="{DynamicResource WarningSoftBrush}">
-            <PathIcon Data="{StaticResource IconShield}" Width="21" Height="21"
-                      Foreground="{DynamicResource WarningBrush}" />
+          <Border Width="42" Height="42" CornerRadius="12" Background="{DynamicResource AccentSoftBrush}">
+            <PathIcon Data="{StaticResource IconShield}" Width="20" Height="20"
+                      Foreground="{DynamicResource AccentPrimaryBrush}" />
           </Border>
-          <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center" Spacing="2">
-            <TextBlock Classes="section-title" Text="{Binding Title}" />
-            <TextBlock Classes="muted" Text="{Binding Subtitle}" TextWrapping="Wrap" />
+          <StackPanel Grid.Column="1" Margin="13,0,0,0" VerticalAlignment="Center" Spacing="2">
+            <TextBlock FontSize="16" FontWeight="SemiBold" Text="{Binding Title}" />
+            <TextBlock FontSize="13" Classes="muted" TextTrimming="CharacterEllipsis" Text="{Binding Subtitle}" />
           </StackPanel>
         </Grid>
 
-        <Border Classes="glass-well">
-          <StackPanel Spacing="8">
-            <Grid ColumnDefinitions="130,*">
-              <TextBlock Classes="label" Text="Requesting Peer" />
-              <TextBlock Grid.Column="1" FontWeight="SemiBold" Text="{Binding RequesterName}" />
-            </Grid>
-            <Grid ColumnDefinitions="130,*">
-              <TextBlock Classes="label" Text="Device ID" />
-              <TextBlock Grid.Column="1" FontFamily="{StaticResource MonoFont}" FontWeight="SemiBold" Text="{Binding RequesterDeviceId}" />
-            </Grid>
-          </StackPanel>
-        </Border>
+        <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
 
-        <Border Background="{DynamicResource WarningSoftBrush}"
-                BorderBrush="{DynamicResource BorderSubtleBrush}"
-                BorderThickness="1"
-                CornerRadius="12"
-                Padding="13">
-          <TextBlock FontSize="12.5"
-                     Foreground="{DynamicResource TextPrimaryBrush}"
-                     TextWrapping="Wrap"
-                     Text="{Binding WarningText}" />
-        </Border>
+        <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="6">
+          <TextBlock Grid.Row="0" Grid.Column="0" Classes="label" Text="From peer" VerticalAlignment="Center" />
+          <TextBlock Grid.Row="0" Grid.Column="1" FontWeight="SemiBold" FontSize="13" Text="{Binding RequesterName}" />
+          <TextBlock Grid.Row="1" Grid.Column="0" Classes="label" Text="Device ID" VerticalAlignment="Center" />
+          <TextBlock Grid.Row="1" Grid.Column="1" FontFamily="{StaticResource MonoFont}" FontSize="12.5" FontWeight="SemiBold" Text="{Binding RequesterDeviceId}" />
+        </Grid>
 
-        <Grid ColumnDefinitions="*,12,*">
+        <TextBlock FontSize="12"
+                   Classes="muted"
+                   TextWrapping="Wrap"
+                   Text="{Binding WarningText}" />
+
+        <Grid ColumnDefinitions="*,10,*">
           <Button Grid.Column="0"
                   Classes="danger"
+                  Padding="14,10"
+                  CornerRadius="12"
                   HorizontalAlignment="Stretch"
                   HorizontalContentAlignment="Center"
                   IsEnabled="{Binding IsProcessing, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
@@ -57,6 +51,8 @@
                   Content="{Binding DenyLabel}" />
           <Button Grid.Column="2"
                   Classes="primary"
+                  Padding="14,10"
+                  CornerRadius="12"
                   HorizontalAlignment="Stretch"
                   HorizontalContentAlignment="Center"
                   IsEnabled="{Binding IsProcessing, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
@@ -64,6 +60,6 @@
                   Content="{Binding AllowLabel}" />
         </Grid>
       </StackPanel>
-    </controls:GlassPopover>
+    </Border>
   </Border>
 </UserControl>

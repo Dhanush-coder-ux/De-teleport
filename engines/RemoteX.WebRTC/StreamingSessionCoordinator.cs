@@ -101,6 +101,8 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
     private ulong _outgoingMouseSeq;
     private ulong _outgoingControlSeq;
     private long _lastMouseSentTicks;
+    private RemoteMouseMoveEvent? _coalescedMouseMove;
+    private int _mouseFlushScheduled;
     private readonly Lock _sendSeqLock = new();
 
     private int _currentWidth;
@@ -273,7 +275,11 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         => _audioCoordinator.DenyAudioAsync(reason, cancellationToken);
 
     public Task RevokeAudioAsync(string reason = "Remote system audio stopped.", CancellationToken cancellationToken = default)
-        => _audioCoordinator.RevokeAudioAsync(reason, cancellationToken);
+    {
+        if (_accessCodeSession is not null)
+            _accessCodeSession.AudioStopped = true;
+        return _audioCoordinator.RevokeAudioAsync(reason, cancellationToken);
+    }
 
     public void SetAudioMuted(bool muted) => _audioCoordinator.SetMuted(muted);
     public void SetAudioVolume(double volume) => _audioCoordinator.SetVolume(volume);
@@ -800,21 +806,69 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
             return ValueTask.CompletedTask;
         }
 
+        const double MouseMinIntervalMs = 3.5;
         long now = Stopwatch.GetTimestamp();
         ulong seq;
+        double remainingMs = 0;
         lock (_sendSeqLock)
         {
-            if (!bypassRateLimit && Stopwatch.GetElapsedTime(_lastMouseSentTicks, now).TotalMilliseconds < 7.0)
+            double elapsedMs = _lastMouseSentTicks == 0
+                ? MouseMinIntervalMs
+                : Stopwatch.GetElapsedTime(_lastMouseSentTicks, now).TotalMilliseconds;
+            if (!bypassRateLimit && elapsedMs < MouseMinIntervalMs)
             {
+                // Preserve latest pointer coordinates instead of dropping so fast stops land accurately
+                _coalescedMouseMove = moveEvent;
+                remainingMs = Math.Max(1.0, MouseMinIntervalMs - elapsedMs);
+                if (Interlocked.CompareExchange(ref _mouseFlushScheduled, 1, 0) == 0)
+                {
+                    _ = FlushCoalescedMouseMoveAsync(remainingMs, _cts.Token);
+                }
                 return ValueTask.CompletedTask;
             }
 
+            _coalescedMouseMove = null;
             _lastMouseSentTicks = now;
             seq = ++_outgoingMouseSeq;
         }
 
         byte[] payload = RemoteInputProtocol.EncodeMouseMove(_sessionId, seq, moveEvent, now);
         return _peerTransport.SendDataChannelMessageAsync(payload, WebRtcDataChannelKind.LowLatencyUnordered, cancellationToken);
+    }
+
+    private async Task FlushCoalescedMouseMoveAsync(double delayMs, CancellationToken ct)
+    {
+        try
+        {
+            if (delayMs >= 1.0)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(delayMs), ct).ConfigureAwait(false);
+            }
+
+            RemoteMouseMoveEvent? latest;
+            ulong seq;
+            long now = Stopwatch.GetTimestamp();
+            lock (_sendSeqLock)
+            {
+                Interlocked.Exchange(ref _mouseFlushScheduled, 0);
+                latest = Interlocked.Exchange(ref _coalescedMouseMove, null);
+                if (latest is null || _disposed != 0 ||
+                    Role != WebRtcPeerRole.ViewerReceiver || _sessionId == Guid.Empty ||
+                    ControlPermissionState != RemoteControlPermissionState.Enabled)
+                {
+                    return;
+                }
+                _lastMouseSentTicks = now;
+                seq = ++_outgoingMouseSeq;
+            }
+
+            byte[] payload = RemoteInputProtocol.EncodeMouseMove(_sessionId, seq, latest, now);
+            await _peerTransport.SendDataChannelMessageAsync(payload, WebRtcDataChannelKind.LowLatencyUnordered, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            Interlocked.Exchange(ref _mouseFlushScheduled, 0);
+        }
     }
 
     public ValueTask SendMouseButtonAsync(RemoteMouseButtonEvent buttonEvent, CancellationToken cancellationToken = default)
@@ -1066,7 +1120,7 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                 });
                 previous = _encoder;
                 _encoder = next;
-                _peerTransport.ResetVideoPredictionChain(drainBeforeRecovery ? TimeSpan.FromMilliseconds(55) : default);
+                _peerTransport.ResetVideoPredictionChain(drainBeforeRecovery ? TimeSpan.FromMilliseconds(48) : default);
                 next.RequestKeyFrame();
                 _currentWidth = targetW;
                 _currentHeight = targetH;
@@ -1206,11 +1260,13 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                     await SendMonitorSyncToViewerAsync(_cts.Token).ConfigureAwait(false);
                     if (_accessCodeSession is { } codeSession)
                     {
-                        const string reason = "Authorized by the session access code.";
+                        const string reason = "Authorized by session permissions.";
                         if (!codeSession.ControlStopped)
                             await GrantRemoteControlAsync(reason, _cts.Token).ConfigureAwait(false);
                         if (!codeSession.ClipboardStopped)
                             await GrantClipboardSyncAsync(reason, _cts.Token).ConfigureAwait(false);
+                        if (!codeSession.AudioStopped)
+                            await GrantAudioAsync(reason, _cts.Token).ConfigureAwait(false);
                     }
                 }
                 catch (Exception ex)
@@ -2351,7 +2407,9 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                         PreprocessMs: Volatile.Read(ref _preprocessMs),
                         ReceivedRtpKbps: stats.ReceivedRtpKbps,
                         RecentVideoGapPercent: stats.RecentVideoGapPercent,
-                        PacingSkipped: Interlocked.Read(ref _pacingSkipped));
+                        PacingSkipped: Interlocked.Read(ref _pacingSkipped),
+                        RtcpJitterMs: stats.RtcpJitterMs,
+                        RtcpRoundTripTimeMs: stats.RtcpRoundTripTimeMs);
 
                     LatestTelemetry = snapshot;
                     TelemetryUpdated?.Invoke(this, snapshot);
