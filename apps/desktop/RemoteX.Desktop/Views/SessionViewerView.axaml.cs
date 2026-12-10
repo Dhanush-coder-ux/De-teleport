@@ -7,7 +7,6 @@ using Avalonia.Threading;
 using RemoteX.Contracts.Engines;
 using RemoteX.Desktop.Input;
 using RemoteX.Desktop.ViewModels;
-using RemoteX.Input.Coordinates;
 
 namespace RemoteX.Desktop.Views;
 
@@ -38,6 +37,7 @@ public partial class SessionViewerView : UserControl
         if (_hookedVm is not null)
         {
             _hookedVm.PropertyChanged += OnViewModelPropertyChanged;
+            OnVideoScalingChanged(null, EventArgs.Empty);
             ApplyRemoteCursorPreference(_hookedVm);
             RestartAutoHideTimerIfNeeded();
         }
@@ -73,6 +73,11 @@ public partial class SessionViewerView : UserControl
     private void OnAttachedToVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
     {
         _hookedTopLevel = TopLevel.GetTopLevel(this);
+        if (_hookedTopLevel is not null)
+        {
+            _hookedTopLevel.ScalingChanged += OnVideoScalingChanged;
+            OnVideoScalingChanged(null, EventArgs.Empty);
+        }
         if (_hookedTopLevel is Window window)
         {
             window.Deactivated += OnHostWindowDeactivated;
@@ -85,6 +90,8 @@ public partial class SessionViewerView : UserControl
 
     private void OnDetachedFromVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
     {
+        if (_hookedTopLevel is not null)
+            _hookedTopLevel.ScalingChanged -= OnVideoScalingChanged;
         if (_hookedTopLevel is Window window)
         {
             window.Deactivated -= OnHostWindowDeactivated;
@@ -102,6 +109,12 @@ public partial class SessionViewerView : UserControl
             vm.ReleaseViewerHeldInputs();
             vm.ClosePopoversCommand.Execute(null);
         }
+    }
+
+    private void OnVideoScalingChanged(object? sender, EventArgs e)
+    {
+        if (_hookedTopLevel is { } topLevel && _hookedVm is { } vm)
+            vm.SetVideoRenderScaling(topLevel.RenderScaling);
     }
 
     private void OnHostWindowDeactivated(object? sender, EventArgs e)
@@ -206,23 +219,21 @@ public partial class SessionViewerView : UserControl
         if (DataContext is not SessionViewerViewModel vm ||
             !vm.IsViewerSession ||
             !vm.IsControlEnabled ||
-            vm.PreviewPixelWidth <= 0 ||
-            vm.PreviewPixelHeight <= 0)
+            !RemoteVideoImage.IsVisible)
+        {
+            return false;
+        }
+
+        Rect video = RemoteVideoImage.GetVideoRect();
+        if (video.Width <= 0 || video.Height <= 0)
         {
             return false;
         }
 
         Point pos = e.GetPosition(RemoteVideoImage);
-        return DisplayCoordinateMapper.TryMapViewerPointerToNormalized(
-            pos.X,
-            pos.Y,
-            RemoteVideoImage.Bounds.Width,
-            RemoteVideoImage.Bounds.Height,
-            vm.PreviewPixelWidth,
-            vm.PreviewPixelHeight,
-            out normX,
-            out normY,
-            out _);
+        normX = Math.Clamp((pos.X - video.X) / video.Width, 0, 1);
+        normY = Math.Clamp((pos.Y - video.Y) / video.Height, 0, 1);
+        return true;
     }
 
     private void OnRemoteSurfacePointerMoved(object? sender, PointerEventArgs e)

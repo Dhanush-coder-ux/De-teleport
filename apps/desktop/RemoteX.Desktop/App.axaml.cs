@@ -47,7 +47,8 @@ public sealed partial class App : global::Avalonia.Application
             desktop.MainWindow = mainWindow;
             desktop.ShutdownRequested += OnShutdownRequested;
 
-            _ = InitializeAsync(mainViewModel);
+            // Let the initial window layout run before doing any startup I/O.
+            Dispatcher.UIThread.Post(() => _ = InitializeAsync(mainViewModel), DispatcherPriority.Background);
         }
 
         base.OnFrameworkInitializationCompleted();

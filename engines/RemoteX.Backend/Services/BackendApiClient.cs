@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using RemoteX.Contracts.Services;
 using RemoteX.Core.Errors;
 using RemoteX.Core.Results;
+using RemoteX.Domain.Entities;
 
 namespace RemoteX.Backend.Services;
 
@@ -31,7 +32,7 @@ public sealed class BackendApiClient : IBackendApiClient
         string rawUrl = settingsService.CurrentSettings.Sanitize().BackendBaseUrl;
         _baseAddress = Uri.TryCreate(rawUrl, UriKind.Absolute, out Uri? parsed)
             ? parsed
-            : new Uri("http://157.180.41.252:8090");
+            : new Uri(AppSettings.DefaultBackendBaseUrl);
     }
 
     public Uri BaseAddress

@@ -1,0 +1,8 @@
+{
+	auto_https disable_redirects
+}
+
+https://{$DTELE_PUBLIC_HOST} {
+	tls /run/dtele-tls/fullchain.pem /run/dtele-tls/privkey.pem
+	reverse_proxy backend:8000
+}

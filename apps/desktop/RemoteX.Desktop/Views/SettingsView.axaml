@@ -118,7 +118,7 @@
             <Grid ColumnDefinitions="*,Auto" Margin="0,10">
               <StackPanel Spacing="2">
                 <TextBlock FontWeight="Medium" Text="Video Quality Preset" />
-                <TextBlock Classes="muted" Text="Balances visual sharpness against available network bandwidth." />
+                <TextBlock Classes="muted" Text="Quality keeps the selected resolution and lowers frame rate on slow links." />
               </StackPanel>
               <ComboBox Grid.Column="1" Classes="glass-dropdown"
                         ItemsSource="{Binding QualityPresetOptions}"
@@ -159,16 +159,6 @@
               <ComboBox Grid.Column="1" Classes="glass-dropdown"
                         ItemsSource="{Binding RequestExpirationSecondOptions}"
                         SelectedItem="{Binding RequestExpirationSeconds}" />
-            </Grid>
-
-            <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
-
-            <Grid ColumnDefinitions="*,Auto" Margin="0,10">
-              <StackPanel Spacing="2">
-                <TextBlock FontWeight="Medium" Text="Require Explicit Host Approval" />
-                <TextBlock Classes="muted" Text="Mandatory protection. Unattended access is intentionally disabled." />
-              </StackPanel>
-              <ToggleButton Grid.Column="1" Classes="glass-toggle" IsChecked="{Binding RequireExplicitApproval, Mode=OneWay}" IsEnabled="False" />
             </Grid>
 
             <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
@@ -230,7 +220,7 @@
                 <TextBlock FontWeight="Medium" Text="Centralized Signaling Backend URL" />
                 <TextBlock Classes="muted" Text="FastAPI signaling server endpoint for authentication and session coordination." />
               </StackPanel>
-              <TextBox Grid.Column="1" Classes="glass-input" Width="280" Text="{Binding BackendBaseUrl}" />
+              <TextBox Grid.Column="1" Classes="glass-input" Width="280" IsReadOnly="True" Text="{Binding BackendBaseUrl}" />
             </Grid>
 
             <Separator Background="{DynamicResource BorderSubtleBrush}" Height="1" />
@@ -239,7 +229,7 @@
               <StackPanel Spacing="12">
                 <Grid ColumnDefinitions="*,Auto">
                   <StackPanel Spacing="2">
-                    <TextBlock FontWeight="Medium" Text="Backend Account &amp; Device Signaling" />
+                    <TextBlock FontWeight="Medium" Text="DTele account" />
                     <TextBlock Classes="muted" Text="{Binding BackendAccountStatus}" />
                     <TextBlock FontSize="11.5" Classes="muted" Text="{Binding BackendDeviceStatus, StringFormat={}Device: {0}}" />
                   </StackPanel>
@@ -248,23 +238,13 @@
                   </Border>
                 </Grid>
 
-                <Grid ColumnDefinitions="*,12,*">
-                  <TextBox Grid.Column="0" Classes="glass-input" PlaceholderText="Account email" Text="{Binding BackendEmail}" />
-                  <TextBox Grid.Column="2" Classes="glass-input" PlaceholderText="Password (min 12 chars to register)" PasswordChar="•" Text="{Binding BackendPassword}" />
-                </Grid>
-
                 <WrapPanel Orientation="Horizontal">
-                  <Button Classes="primary" Margin="0,0,8,4"
-                          IsEnabled="{Binding IsBackendBusy, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
-                          Command="{Binding SignInBackendCommand}" Content="Sign In" />
-                  <Button Classes="glass" Margin="0,0,8,4"
-                          IsEnabled="{Binding IsBackendBusy, Converter={x:Static conv:InverseBooleanConverter.Instance}}"
-                          Command="{Binding RegisterBackendCommand}" Content="Register Account" />
                   <Button Classes="glass" Margin="0,0,8,4"
                           IsEnabled="{Binding IsBackendAuthenticated}"
-                          Command="{Binding ConnectBackendSignalingCommand}" Content="Register Device &amp; Connect WS" />
+                          Command="{Binding ConnectBackendSignalingCommand}" Content="Reconnect this device" />
                   <Button Classes="subtle" Margin="0,0,0,4"
                           IsVisible="{Binding IsBackendAuthenticated}"
+                          IsEnabled="{Binding !IsBackendBusy}"
                           Command="{Binding SignOutBackendCommand}" Content="Sign Out" />
                 </WrapPanel>
               </StackPanel>
@@ -354,13 +334,13 @@
 
       <!-- Group 5: Session Sharing Policies -->
       <StackPanel Spacing="8">
-        <TextBlock Classes="group-header" Text="SESSION SHARING POLICIES (OFF BY DEFAULT)" Margin="8,0,0,0" />
+        <TextBlock Classes="group-header" Text="SESSION SHARING" Margin="8,0,0,0" />
         <controls:GlassSurface CornerRadius="18" SurfacePadding="18,6">
           <StackPanel>
             <Grid ColumnDefinitions="*,Auto" Margin="0,10">
               <StackPanel Spacing="2">
-                <TextBlock FontWeight="Medium" Text="Permit Clipboard Sync Requests" />
-                <TextBlock Classes="muted" Text="Off by default. Requires explicit per-session host approval." />
+                <TextBlock FontWeight="Medium" Text="Permit clipboard requests over LAN" />
+                <TextBlock Classes="muted" Text="A verified access code enables text clipboard sync for online sessions." />
               </StackPanel>
               <ToggleButton Grid.Column="1" Classes="glass-toggle" IsChecked="{Binding AllowClipboardSync}" />
             </Grid>
@@ -394,7 +374,7 @@
             <Grid ColumnDefinitions="*,Auto" Margin="0,10">
               <StackPanel Spacing="2">
                 <TextBlock FontWeight="Medium" Text="Permit Remote System Audio Requests" />
-                <TextBlock Classes="muted" Text="Off by default. Always requires explicit per-session host approval." />
+                <TextBlock Classes="muted" Text="Enable viewer-requested system audio in online sessions." />
               </StackPanel>
               <ToggleButton Grid.Column="1" Classes="glass-toggle" IsChecked="{Binding AllowRemoteAudioSharing}" />
             </Grid>

@@ -1,9 +1,11 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using Microsoft.Extensions.Logging;
 using RemoteX.Contracts.Services;
 using RemoteX.Core.Errors;
 using RemoteX.Core.Results;
+using RemoteX.Domain.Entities;
 
 namespace RemoteX.Backend.Services;
 
@@ -19,6 +21,7 @@ public sealed class BackendAuthenticationService : IBackendAuthenticationService
     private string? _refreshToken;
     private DateTimeOffset _accessTokenExpiresAtUtc;
     private BackendUserDto? _currentUser;
+    private Uri? _dauthServer;
 
     public BackendAuthenticationService(
         IHttpClientFactory httpClientFactory,
@@ -36,6 +39,141 @@ public sealed class BackendAuthenticationService : IBackendAuthenticationService
     public BackendUserDto? CurrentUser => _currentUser;
 
     public event EventHandler<bool>? AuthenticationChanged;
+
+    public async Task<OperationResult<BackendAuthResponse>> SignInWithDAuthAsync(
+        Action<Uri> openBrowser, CancellationToken cancellationToken = default,
+        Func<string, CancellationToken, Task<string>>? requestLegacyPassword = null)
+    {
+        Uri server = GetBaseUri();
+        if (!CanUseDAuth(server))
+        {
+            return OperationResult<BackendAuthResponse>.Failure(
+                ErrorCode.TransportFailure, "Enter the HTTPS address of the DTele backend.");
+        }
+
+        await _refreshGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(10));
+        CancellationToken ct = timeout.Token;
+        try
+        {
+            HttpClient client = _httpClientFactory.CreateClient(BackendApiClient.HttpClientName);
+            using HttpResponseMessage started = await client.PostAsync(new Uri(server, "api/v1/auth/dauth/start"), null, ct)
+                .ConfigureAwait(false);
+            if (!started.IsSuccessStatusCode)
+            {
+                return OperationResult<BackendAuthResponse>.Failure(
+                    await BackendApiClient.ParseErrorAsync(started, ct).ConfigureAwait(false));
+            }
+
+            var attempt = await started.Content.ReadFromJsonAsync<DAuthAttempt>(BackendJson.SnakeCaseOptions, ct)
+                .ConfigureAwait(false);
+            if (attempt is null || string.IsNullOrWhiteSpace(attempt.Attempt) ||
+                !Uri.TryCreate(attempt.SignInUrl, UriKind.Absolute, out Uri? signIn) ||
+                signIn.Scheme != Uri.UriSchemeHttps || signIn.Authority != "dauth.debuggerstechnologies.com" ||
+                !string.IsNullOrEmpty(signIn.UserInfo))
+            {
+                return OperationResult<BackendAuthResponse>.Failure(ErrorCode.TransportFailure, "DAuth returned an invalid sign-in link.");
+            }
+
+            openBrowser(signIn);
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+            string? legacyPassword = null;
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                object body = legacyPassword is null
+                    ? new { attempt = attempt.Attempt }
+                    : new { attempt = attempt.Attempt, legacy_password = legacyPassword };
+                using HttpResponseMessage completed = await client.PostAsJsonAsync(
+                    new Uri(server, "api/v1/auth/dauth/complete"), body, ct).ConfigureAwait(false);
+                legacyPassword = null;
+                if (completed.StatusCode == HttpStatusCode.NoContent)
+                {
+                    continue;
+                }
+                if (!completed.IsSuccessStatusCode)
+                {
+                    AppError error = await BackendApiClient.ParseErrorAsync(completed, ct).ConfigureAwait(false);
+                    if (requestLegacyPassword is not null &&
+                        (error.Message.StartsWith("DAUTH_LEGACY_PASSWORD_REQUIRED:", StringComparison.Ordinal) ||
+                         error.Message.StartsWith("DAUTH_LEGACY_PASSWORD_INVALID:", StringComparison.Ordinal)))
+                    {
+                        legacyPassword = await requestLegacyPassword(error.DisplayMessage, ct).ConfigureAwait(false);
+                        continue;
+                    }
+                    return OperationResult<BackendAuthResponse>.Failure(error);
+                }
+
+                BackendAuthResponse? tokens = await completed.Content.ReadFromJsonAsync<BackendAuthResponse>(
+                    BackendJson.SnakeCaseOptions, ct).ConfigureAwait(false);
+                _dauthServer = server;
+                return ApplyTokens(tokens);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            return OperationResult<BackendAuthResponse>.Failure(ErrorCode.TransportFailure, "DAuth sign-in timed out.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not complete DAuth sign-in.");
+        }
+        finally
+        {
+            _refreshGate.Release();
+        }
+        return OperationResult<BackendAuthResponse>.Failure(ErrorCode.TransportFailure, "Could not complete DAuth sign-in.");
+    }
+
+    public async Task<bool> RestoreDAuthSessionAsync(CancellationToken cancellationToken = default)
+    {
+        Uri server = GetBaseUri();
+        if (!OperatingSystem.IsWindows() || !CanUseDAuth(server))
+        {
+            return false;
+        }
+
+        await _refreshGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        try
+        {
+            string? saved = await Task.Run(() => OperatingSystem.IsWindows()
+                ? WindowsRefreshTokenStore.Load(server) : null, timeout.Token).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(saved))
+            {
+                return false;
+            }
+            _dauthServer = server;
+            _refreshToken = saved;
+            return (await AuthenticateInternalAsync(
+                "api/v1/auth/refresh", new { refresh_token = saved }, timeout.Token).ConfigureAwait(false)).IsSuccess;
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogInformation("Saved DAuth session restore timed out.");
+            return false;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not restore the encrypted DAuth session.");
+            return false;
+        }
+        finally
+        {
+            _refreshGate.Release();
+        }
+    }
+
+    private static bool CanUseDAuth(Uri server) =>
+        string.IsNullOrEmpty(server.UserInfo) &&
+        (server.Scheme == Uri.UriSchemeHttps || (server.Scheme == Uri.UriSchemeHttp && server.IsLoopback));
+
+    private sealed record DAuthAttempt(string Attempt, string SignInUrl);
 
     public Task<OperationResult<BackendAuthResponse>> RegisterAsync(
         string email,
@@ -98,9 +236,21 @@ public sealed class BackendAuthenticationService : IBackendAuthenticationService
 
     public async Task<OperationResult> LogoutAsync(bool revokeAll = false, CancellationToken cancellationToken = default)
     {
-        string? access = _accessToken;
-        string? refresh = _refreshToken;
-        ClearTokens();
+        await _refreshGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        string? access;
+        string? refresh;
+        Uri server;
+        try
+        {
+            access = _accessToken;
+            refresh = _refreshToken;
+            server = _dauthServer ?? GetBaseUri();
+            ClearTokens(deleteSaved: true);
+        }
+        finally
+        {
+            _refreshGate.Release();
+        }
 
         if (string.IsNullOrWhiteSpace(access))
         {
@@ -110,7 +260,7 @@ public sealed class BackendAuthenticationService : IBackendAuthenticationService
         try
         {
             HttpClient client = _httpClientFactory.CreateClient(BackendApiClient.HttpClientName);
-            Uri uri = new(GetBaseUri(), "api/v1/auth/logout");
+            Uri uri = new(server, "api/v1/auth/logout");
             using var req = new HttpRequestMessage(HttpMethod.Post, uri);
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
             req.Content = JsonContent.Create(
@@ -150,7 +300,7 @@ public sealed class BackendAuthenticationService : IBackendAuthenticationService
         try
         {
             HttpClient client = _httpClientFactory.CreateClient(BackendApiClient.HttpClientName);
-            Uri uri = new(GetBaseUri(), path);
+            Uri uri = new(_dauthServer ?? GetBaseUri(), path);
             using var req = new HttpRequestMessage(HttpMethod.Post, uri)
             {
                 Content = JsonContent.Create(body, options: BackendJson.SnakeCaseOptions)
@@ -159,9 +309,10 @@ public sealed class BackendAuthenticationService : IBackendAuthenticationService
             using HttpResponseMessage response = await client.SendAsync(req, ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                if (path.Contains("refresh", StringComparison.Ordinal))
+                if (path.EndsWith("/refresh", StringComparison.Ordinal) &&
+                    response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
                 {
-                    ClearTokens();
+                    ClearTokens(deleteSaved: true);
                 }
                 return OperationResult<BackendAuthResponse>.Failure(
                     await BackendApiClient.ParseErrorAsync(response, ct).ConfigureAwait(false));
@@ -171,18 +322,7 @@ public sealed class BackendAuthenticationService : IBackendAuthenticationService
                 .ReadFromJsonAsync<BackendAuthResponse>(BackendJson.SnakeCaseOptions, ct)
                 .ConfigureAwait(false);
 
-            if (parsed is null || string.IsNullOrWhiteSpace(parsed.AccessToken))
-            {
-                return OperationResult<BackendAuthResponse>.Failure(ErrorCode.TransportFailure, "Empty authentication response.");
-            }
-
-            _accessToken = parsed.AccessToken;
-            _refreshToken = parsed.RefreshToken;
-            _currentUser = parsed.User;
-            _accessTokenExpiresAtUtc = _timeProvider.GetUtcNow().AddSeconds(Math.Max(60, parsed.ExpiresIn));
-            AuthenticationChanged?.Invoke(this, true);
-            _logger.LogInformation("Authenticated backend account {UserId}", parsed.User.Id);
-            return OperationResult<BackendAuthResponse>.Success(parsed);
+            return ApplyTokens(parsed);
         }
         catch (OperationCanceledException)
         {
@@ -199,17 +339,54 @@ public sealed class BackendAuthenticationService : IBackendAuthenticationService
         }
     }
 
+    private OperationResult<BackendAuthResponse> ApplyTokens(BackendAuthResponse? tokens)
+    {
+        if (tokens is null || tokens.User is null || string.IsNullOrWhiteSpace(tokens.AccessToken) ||
+            string.IsNullOrWhiteSpace(tokens.RefreshToken))
+        {
+            return OperationResult<BackendAuthResponse>.Failure(ErrorCode.TransportFailure, "Empty authentication response.");
+        }
+
+        if (_dauthServer is not null && OperatingSystem.IsWindows())
+        {
+            WindowsRefreshTokenStore.Save(_dauthServer, tokens.RefreshToken);
+        }
+        bool changed = !IsAuthenticated || tokens.User.Id != _currentUser?.Id;
+        _accessToken = tokens.AccessToken;
+        _refreshToken = tokens.RefreshToken;
+        _currentUser = tokens.User;
+        _accessTokenExpiresAtUtc = _timeProvider.GetUtcNow().AddSeconds(tokens.ExpiresIn);
+        if (changed)
+        {
+            AuthenticationChanged?.Invoke(this, true);
+        }
+        _logger.LogInformation("Authenticated backend account {UserId}", tokens.User.Id);
+        return OperationResult<BackendAuthResponse>.Success(tokens);
+    }
+
     private Uri GetBaseUri()
     {
         string raw = _settingsService.CurrentSettings.Sanitize().BackendBaseUrl;
         return Uri.TryCreate(raw, UriKind.Absolute, out Uri? uri)
             ? uri
-            : new Uri("http://157.180.41.252:8090");
+            : new Uri(AppSettings.DefaultBackendBaseUrl);
     }
 
-    private void ClearTokens()
+    private void ClearTokens(bool deleteSaved = false)
     {
         bool wasAuth = IsAuthenticated;
+        if (deleteSaved && _dauthServer is not null && OperatingSystem.IsWindows())
+        {
+            try
+            {
+                WindowsRefreshTokenStore.Delete(_dauthServer);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not remove the encrypted DAuth session.");
+            }
+        }
+        _dauthServer = null;
         _accessToken = null;
         _refreshToken = null;
         _currentUser = null;

@@ -35,6 +35,13 @@ public sealed class AvaloniaFileDialogService : IFileDialogService
     {
         return await Dispatcher.UIThread.InvokeAsync(async () =>
         {
+            if (global::Avalonia.Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop &&
+                desktop.MainWindow is { } owner)
+            {
+                if (owner.WindowState == WindowState.Minimized)
+                    owner.WindowState = WindowState.Normal;
+                owner.Activate();
+            }
             IStorageProvider? provider = ResolveStorageProvider();
             if (provider is null)
             {

@@ -1,11 +1,10 @@
+using System.Diagnostics;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using RemoteX.Contracts.Engines;
 using RemoteX.Contracts.Services;
-using RemoteX.Core.Errors;
-using RemoteX.Core.Results;
 using RemoteX.Desktop.Services;
 using RemoteX.Domain.Entities;
 using RemoteX.Domain.Enums;
@@ -19,16 +18,34 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
     private readonly IConnectionStateService _stateService;
     private readonly IConnectionRequestService _requestService;
     private readonly ISettingsService _settingsService;
-    private readonly IThemeService _themeService;
     private readonly AuthenticatedLanSignalingServer _lanServer;
     private readonly IBackendSessionService _backendSessions;
     private readonly IBackendDeviceService _backendDevices;
     private readonly IBackendSignalingClient _backendSignaling;
-    private readonly IDeviceIdentityService _identityService;
+    private readonly IBackendAuthenticationService _backendAuth;
+    private readonly IPairingCodeService _pairingCodes;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<MainWindowViewModel> _logger;
 
     private ConnectionSession? _pendingStartedSession;
+    private bool _acceptingCodeSession;
+    private TaskCompletionSource<string>? _legacyPasswordReply;
+
+    [ObservableProperty]
+    private bool _isLegacyPasswordRequired;
+
+    [ObservableProperty]
+    private string _legacyPassword = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DashboardPage))]
+    private bool _showSignIn = true;
+
+    [ObservableProperty]
+    private string? _signInMessage;
+
+    [ObservableProperty]
+    private bool _isRestoringSignIn = true;
 
     private readonly CancellationTokenSource _tickerCts = new();
     private Task? _tickerTask;
@@ -38,6 +55,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
     private NavigationSection _selectedSection = NavigationSection.Home;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DashboardPage))]
     private ViewModelBase _currentPage;
 
     [ObservableProperty]
@@ -104,12 +122,12 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
         _stateService = stateService;
         _requestService = requestService;
         _settingsService = settingsService;
-        _themeService = themeService;
         _lanServer = lanServer;
         _backendSessions = backendSessions;
         _backendDevices = backendDevices;
         _backendSignaling = backendSignaling;
-        _identityService = identityService;
+        _backendAuth = backendAuth;
+        _pairingCodes = pairingCodeService;
         _timeProvider = timeProvider;
         _logger = logger;
 
@@ -126,6 +144,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
         SettingsViewModel = new SettingsViewModel(
             settingsService, recentSessionService, themeService, identityService,
             backendApiClient, backendAuth, backendDevices, backendSignaling, ShowToast);
+        HomeViewModel.ReconnectOnlineDeviceAsync = () => SettingsViewModel.ConnectBackendSignalingCommand.ExecuteAsync(null);
 
         AboutViewModel = new AboutViewModel();
 
@@ -165,6 +184,23 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
         _lanServer.AuthenticatedSessionReady += OnLanAuthenticatedSessionReady;
         _backendSignaling.IncomingSessionInviteReceived += OnBackendIncomingInviteReceived;
         _backendSignaling.SessionEndedReceived += OnBackendSessionEndedReceived;
+        _backendAuth.AuthenticationChanged += (_, authenticated) => DispatchToUi(() =>
+        {
+            if (!authenticated)
+            {
+                ShowSignIn = true;
+                if (HasActiveSession)
+                    _ = SessionViewerViewModel.DisconnectCommand.ExecuteAsync(null);
+            }
+        });
+        _backendSignaling.ConnectionStateChanged += (_, _) => DispatchToUi(UpdateHomeDevice);
+        _settingsService.SettingsChanged += (_, _) => DispatchToUi(UpdateHomeDevice);
+        SettingsViewModel.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName is nameof(SettingsViewModel.BackendDeviceCode) or
+                nameof(SettingsViewModel.BackendConnectionError) or nameof(SettingsViewModel.IsBackendBusy))
+                DispatchToUi(UpdateHomeDevice);
+        };
 
         SessionViewerViewModel.HostControlPromptChanged += (_, prompt) =>
             DispatchToUi(() => ActiveControlRequest = prompt);
@@ -194,6 +230,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
 
     public bool IsImmersiveSessionActive => SelectedSection == NavigationSection.SessionViewer && HasActiveSession;
     public bool ShowDashboardChrome => !IsImmersiveSessionActive;
+    public ViewModelBase? DashboardPage => ShowSignIn ? null : CurrentPage;
 
     partial void OnSelectedSectionChanged(NavigationSection value)
     {
@@ -209,25 +246,156 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
 
     public async Task InitializeAsync()
     {
+        if (_disposed)
+            return;
+
+        CancellationToken ct = _tickerCts.Token;
         try
         {
-            await SettingsViewModel.LoadAsync();
-            _themeService.ApplyTheme(_settingsService.CurrentSettings.Theme);
-            await HomeViewModel.InitializeAsync();
-            await RecentSessionsViewModel.LoadAsync();
-            await MyDevicesViewModel.LoadAsync();
+            await SettingsViewModel.LoadAsync(ct);
+            ct.ThrowIfCancellationRequested();
+
+            Task<bool> restoreSession = _backendAuth.RestoreDAuthSessionAsync(ct);
+            await Task.WhenAll(HomeViewModel.InitializeAsync(ct), restoreSession);
+            ct.ThrowIfCancellationRequested();
+            UpdateHomeDevice();
 
             if (_stateService.CurrentState == ConnectionState.Offline)
             {
                 _stateService.TransitionTo(ConnectionState.Online, "Desktop application initialized.");
             }
 
-            _tickerTask = RunTickerLoopAsync(_tickerCts.Token);
+            _tickerTask = RunTickerLoopAsync(ct);
+            if (await restoreSession)
+            {
+                await StartSignedInDeviceAsync(ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The window closed during startup.
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Initialization error in MainWindowViewModel.");
             ShowToast("Startup completed with warnings. Check logs for details.", true);
+        }
+        finally
+        {
+            IsRestoringSignIn = false;
+        }
+    }
+
+    [RelayCommand(IncludeCancelCommand = true)]
+    private async Task SignInWithDAuthAsync(CancellationToken ct)
+    {
+        SignInMessage = null;
+        string rawServer = SettingsViewModel.BackendBaseUrl.Trim();
+        if (!Uri.TryCreate(rawServer, UriKind.Absolute, out Uri? server) ||
+            !string.IsNullOrEmpty(server.UserInfo) || !string.IsNullOrEmpty(server.Query) ||
+            !string.IsNullOrEmpty(server.Fragment) ||
+            (server.Scheme != Uri.UriSchemeHttps && !(server.IsLoopback && server.Scheme == Uri.UriSchemeHttp)))
+        {
+            SignInMessage = "Enter the HTTPS address of the DTele server.";
+            return;
+        }
+
+        var saved = await _settingsService.UpdateAsync(settings => settings with
+        {
+            BackendBaseUrl = rawServer,
+            SignalingMode = SignalingConnectionMode.CentralizedBackend
+        }, ct);
+        if (saved.IsFailure)
+        {
+            SignInMessage = saved.Error!.DisplayMessage;
+            return;
+        }
+
+        SignInMessage = "Complete sign-in in your browser, then return to DTele.";
+        try
+        {
+            var result = await _backendAuth.SignInWithDAuthAsync(
+                uri => Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }), ct,
+                RequestLegacyPasswordAsync);
+            if (result.IsFailure)
+            {
+                SignInMessage = result.Error!.DisplayMessage;
+                return;
+            }
+            SettingsViewModel.ApplyCurrentSettings();
+            await StartSignedInDeviceAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            SignInMessage = "Sign-in cancelled.";
+        }
+    }
+
+    [RelayCommand]
+    private void LinkExistingAccount()
+    {
+        if (string.IsNullOrEmpty(LegacyPassword) || LegacyPassword.Length > 128)
+        {
+            SignInMessage = "Enter your existing DTele password.";
+            return;
+        }
+        _legacyPasswordReply?.TrySetResult(LegacyPassword);
+        LegacyPassword = string.Empty;
+    }
+
+    private async Task<string> RequestLegacyPasswordAsync(string message, CancellationToken ct)
+    {
+        var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            _legacyPasswordReply = reply;
+            SignInMessage = message;
+            IsLegacyPasswordRequired = true;
+        });
+        try
+        {
+            return await reply.Task.WaitAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                _legacyPasswordReply = null;
+                LegacyPassword = string.Empty;
+                IsLegacyPasswordRequired = false;
+            });
+        }
+    }
+
+    private void UpdateHomeDevice()
+    {
+        HomeViewModel.UpdateOnlineDevice(
+            _settingsService.CurrentSettings.SignalingMode == SignalingConnectionMode.CentralizedBackend,
+            _backendDevices.CurrentDevice?.DeviceCode, _backendSignaling.ConnectionState,
+            SettingsViewModel.BackendConnectionError, SettingsViewModel.IsBackendBusy);
+    }
+
+    private async Task StartSignedInDeviceAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        ConnectViewModel.SyncModeFromSettings();
+        SignInMessage = null;
+        ShowSignIn = false;
+        IsRestoringSignIn = false;
+        UpdateHomeDevice();
+
+        // Let the signed-in dashboard render before registering the device.
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background, ct);
+        Task connect = SettingsViewModel.ConnectBackendSignalingAsync(ct);
+        try
+        {
+            await Task.WhenAll(connect, HomeViewModel.LoadRecentPreviewAsync());
+        }
+        finally
+        {
+            UpdateHomeDevice();
+            SignInMessage = null;
+            ShowSignIn = !_backendAuth.IsAuthenticated;
         }
     }
 
@@ -267,10 +435,14 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
             case NavigationSection.Connect:
                 ConnectViewModel.Prefill(parameter);
                 CurrentPage = ConnectViewModel;
+                if (parameter?.Contains('|') == true && ConnectViewModel.IsCentralizedBackendMode &&
+                    !string.IsNullOrEmpty(ConnectViewModel.AccessCode))
+                    _ = ConnectViewModel.ConnectCommand.ExecuteAsync(null);
                 break;
             case NavigationSection.SessionViewer:
                 CurrentPage = SessionViewerViewModel;
-                _ = SessionViewerViewModel.PrepareLocalPreviewAsync();
+                if (!HasActiveSession)
+                    _ = SessionViewerViewModel.PrepareLocalPreviewAsync();
                 break;
         }
 
@@ -387,84 +559,65 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
     {
         DispatchToUi(async () =>
         {
-            if (HasActiveSession || ActiveIncomingRequest is not null)
+            if (HasActiveSession || ActiveIncomingRequest is not null || _acceptingCodeSession ||
+                _stateService.CurrentState != ConnectionState.Online)
             {
                 await _backendSessions.RejectSessionAsync(
                     invite.SessionId, _backendDevices.CurrentDevice?.Id, "Host busy in another session.");
                 return;
             }
 
-            var idRes = await _identityService.GetOrCreateIdentityAsync();
-            DeviceId localId = idRes.Value?.DeviceId
-                ?? (_backendDevices.CurrentDevice is not null && DeviceId.TryParse(_backendDevices.CurrentDevice.DeviceCode, out DeviceId parsedLocal)
-                    ? parsedLocal
-                    : DeviceId.GenerateRandom());
-            DeviceId requesterId = DeviceId.TryParse(invite.ViewerDeviceCode, out DeviceId parsedViewer)
-                ? parsedViewer
-                : DeviceId.GenerateRandom();
+            if (invite.ExpiresAtUtc <= _timeProvider.GetUtcNow() ||
+                _pairingCodes.VerifyAndConsume(invite.AccessCode).IsFailure)
+            {
+                await _backendSessions.RejectSessionAsync(
+                    invite.SessionId, _backendDevices.CurrentDevice?.Id, "Access code is missing, invalid, or expired.");
+                return;
+            }
 
-            var request = new ConnectionRequest(
-                invite.SessionId,
-                requesterId,
-                localId,
-                ConnectionDirection.Incoming,
-                _timeProvider.GetUtcNow(),
-                invite.ExpiresAtUtc,
-                requesterInfo: new RemoteDeviceInfo(requesterId, invite.ViewerName, "De-Tele Peer", "0.6.0", IsMockPeer: false),
-                requiresPairingCode: false,
-                isMockSimulation: false);
-            request.MarkAwaitingApproval();
-
-            ActiveIncomingRequest = new IncomingRequestViewModel(
-                request,
-                _requestService,
-                _timeProvider,
-                ShowToast,
-                customApproveAction: async () =>
-                {
-                    if (_backendDevices.CurrentDevice is null)
-                    {
-                        return OperationResult.Failure(ErrorCode.TransportFailure, "Device unavailable.");
-                    }
-                    var acceptRes = await _backendSessions.AcceptSessionAsync(invite.SessionId, _backendDevices.CurrentDevice.Id);
-                    if (acceptRes.IsFailure)
-                    {
-                        DispatchToUi(() => ActiveIncomingRequest = null);
-                        return OperationResult.Failure(acceptRes.Error!);
-                    }
-
-                    ISignalingChannel channel = _backendSignaling.CreateSessionChannel(invite.SessionId);
-                    var approval = new ConnectionApproval(invite.SessionId, localId, _timeProvider.GetUtcNow());
-                    var session = new ConnectionSession(
-                        invite.SessionId,
-                        invite.SessionId,
-                        localId,
-                        requesterId,
-                        ConnectionDirection.Incoming,
-                        approval,
-                        _timeProvider.GetUtcNow(),
-                        _timeProvider.GetUtcNow().AddHours(4),
-                        request.RequesterInfo,
-                        isMockSession: false);
-
-                    DispatchToUi(async () =>
-                    {
-                        ActiveIncomingRequest = null;
-                        HasActiveSession = true;
-                        ActiveSessionBannerText = $"Active WebRTC session with {requesterId} (Incoming)";
-                        NavigateTo(NavigationSection.SessionViewer, null);
-                        await SessionViewerViewModel.AttachStreamingSessionAsync(session, channel);
-                    });
-                    return OperationResult.Success();
-                },
-                customRejectAction: async reason =>
-                {
-                    var rejectRes = await _backendSessions.RejectSessionAsync(
-                        invite.SessionId, _backendDevices.CurrentDevice?.Id, reason);
-                    DispatchToUi(() => ActiveIncomingRequest = null);
-                    return rejectRes.IsSuccess ? OperationResult.Success() : OperationResult.Failure(rejectRes.Error!);
-                });
+            _acceptingCodeSession = true;
+            try
+            {
+                await AcceptCodeSessionAsync(invite);
+            }
+            finally
+            {
+                _acceptingCodeSession = false;
+            }
         });
+    }
+
+    private async Task AcceptCodeSessionAsync(BackendIncomingInvite invite)
+    {
+        if (_backendDevices.CurrentDevice is not { } device ||
+            !DeviceId.TryParse(device.DeviceCode, out DeviceId localId) ||
+            !DeviceId.TryParse(invite.ViewerDeviceCode, out DeviceId requesterId))
+        {
+            return;
+        }
+
+        ISignalingChannel channel = _backendSignaling.CreateSessionChannel(invite.SessionId);
+        var accepted = await _backendSessions.AcceptSessionAsync(invite.SessionId, device.Id);
+        if (accepted.IsFailure)
+        {
+            await channel.DisposeAsync();
+            ShowToast(accepted.Error!.DisplayMessage, true);
+            return;
+        }
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        var session = new ConnectionSession(
+            invite.SessionId, invite.SessionId, localId, requesterId, ConnectionDirection.Incoming,
+            new ConnectionApproval(invite.SessionId, localId, now), now, now.AddHours(4),
+            new RemoteDeviceInfo(requesterId, invite.ViewerName, "De-Tele Peer", "0.6.0"),
+            authorizedByAccessCode: true);
+
+        HasActiveSession = true;
+        _stateService.TransitionTo(ConnectionState.Connecting, "Access code verified.");
+        _stateService.TransitionTo(ConnectionState.Connected, "Remote session authenticated.");
+        ActiveSessionBannerText = $"Active remote session with {requesterId}";
+        NavigateTo(NavigationSection.SessionViewer, null);
+        await SessionViewerViewModel.AttachStreamingSessionAsync(session, channel);
     }
 
     private void OnBackendSessionEndedReceived(object? sender, (Guid SessionId, string Reason) e)
@@ -546,11 +699,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IAsyncDisposabl
         }
 
         _disposed = true;
+        _tickerCts.Cancel();
         await SessionViewerViewModel.StopStreamingAsync().ConfigureAwait(false);
         await SessionViewerViewModel.StopCaptureAsync().ConfigureAwait(false);
         await _lanServer.StopAsync().ConfigureAwait(false);
         await _backendSignaling.DisconnectAsync().ConfigureAwait(false);
-        _tickerCts.Cancel();
         if (_tickerTask is not null)
         {
             try { await _tickerTask.ConfigureAwait(false); } catch { /* ignore */ }

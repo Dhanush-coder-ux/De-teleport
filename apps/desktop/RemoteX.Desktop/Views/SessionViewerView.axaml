@@ -26,8 +26,10 @@
 
   <Grid Background="{DynamicResource CanvasSurfaceBrush}">
 
-    <!-- Edge-to-Edge Remote Video & Input Layer (Zero blur over video frames) -->
-    <ScrollViewer HorizontalScrollBarVisibility="{Binding VideoScrollVisibility}"
+    <ScrollViewer ClipToBounds="True"
+                  HorizontalContentAlignment="Stretch"
+                  VerticalContentAlignment="Stretch"
+                  HorizontalScrollBarVisibility="{Binding VideoScrollVisibility}"
                   VerticalScrollBarVisibility="{Binding VideoScrollVisibility}">
       <Border x:Name="RemoteInputSurface"
               Focusable="True"
@@ -46,6 +48,8 @@
             Source="{Binding PreviewBitmap}"
             FrameSequence="{Binding FrameSequence}"
             Stretch="{Binding VideoStretch}"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
             RenderOptions.BitmapInterpolationMode="HighQuality" />
       </Border>
     </ScrollViewer>
@@ -367,6 +371,7 @@
                   </ComboBox.ItemTemplate>
                 </ComboBox>
                 <ComboBox Grid.Column="4" Classes="glass-dropdown" HorizontalAlignment="Stretch" MinWidth="105"
+                          ToolTip.Tip="Quality keeps the selected resolution and lowers frame rate on slow links."
                           ItemsSource="{Binding QualityPresetOptions}"
                           SelectedItem="{Binding SelectedQualityPreset}">
                   <ComboBox.ItemTemplate>

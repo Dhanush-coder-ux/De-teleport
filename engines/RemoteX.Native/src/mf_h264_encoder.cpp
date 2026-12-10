@@ -279,6 +279,33 @@ namespace
             return SubmitAndDrainLocked(_reusableCpuSample.Get(), false);
         }
 
+        void ApplyBitrateAttributesLocked(int32_t kbps)
+        {
+            if (!_codecApi)
+            {
+                return;
+            }
+
+            VARIANT br{};
+            br.vt = VT_UI4;
+            br.ulVal = static_cast<ULONG>(kbps) * 1000UL;
+            _codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &br);
+
+            VARIANT maxBr{};
+            maxBr.vt = VT_UI4;
+            maxBr.ulVal = kbps <= 1000
+                ? static_cast<ULONG>(kbps) * 1150UL
+                : static_cast<ULONG>(kbps) * 1750UL;
+            _codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &maxBr);
+
+            VARIANT vbv{};
+            vbv.vt = VT_UI4;
+            vbv.ulVal = kbps <= 1000
+                ? std::max<ULONG>(32768UL, static_cast<ULONG>(kbps) * 55UL)
+                : static_cast<ULONG>(kbps) * 100UL; // ~440ms VBV <=1Mbps bounds standby IDR bursts; ~800ms above keeps high-res UI text sharp
+            _codecApi->SetValue(&CODECAPI_AVEncCommonBufferSize, &vbv);
+        }
+
         int32_t UpdateBitrate(int32_t bitrateKbps)
         {
             std::lock_guard<std::mutex> lock(_mutex);
@@ -301,15 +328,7 @@ namespace
                 return remotex::native::MapHresultToStatus(hr);
             }
 
-            VARIANT maxBr{};
-            maxBr.vt = VT_UI4;
-            maxBr.ulVal = static_cast<ULONG>(requestedKbps) * 1250UL;
-            _codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &maxBr);
-
-            VARIANT vbv{};
-            vbv.vt = VT_UI4;
-            vbv.ulVal = std::max<ULONG>(32768UL, static_cast<ULONG>(requestedKbps) * 55UL);
-            _codecApi->SetValue(&CODECAPI_AVEncCommonBufferSize, &vbv);
+            ApplyBitrateAttributesLocked(requestedKbps);
 
             _bitrateKbps = requestedKbps;
             _lastAppliedBitrateKbps = requestedKbps;
@@ -513,8 +532,13 @@ namespace
 
             VARIANT qvs{};
             qvs.vt = VT_UI4;
-            qvs.ulVal = 55; // Balance real-time speed with sharper text/edge detail on slow links
+            qvs.ulVal = _bitrateKbps <= 1000 ? 33 : 75; // Keep low-bitrate standby recovery IDRs compact while sharpening >=1Mbps UI text
             _codecApi->SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &qvs);
+
+            VARIANT cabac{};
+            cabac.vt = VT_BOOL;
+            cabac.boolVal = _bitrateKbps <= 1000 ? VARIANT_FALSE : VARIANT_TRUE;
+            _codecApi->SetValue(&CODECAPI_AVEncH264CABACEnable, &cabac);
 
             VARIANT workers{};
             workers.vt = VT_UI4;
@@ -523,23 +547,16 @@ namespace
 
             VARIANT rc{};
             rc.vt = VT_UI4;
-            rc.ulVal = eAVEncCommonRateControlMode_CBR;
-            _codecApi->SetValue(&CODECAPI_AVEncCommonRateControlMode, &rc);
+            rc.ulVal = _bitrateKbps <= 1000
+                ? eAVEncCommonRateControlMode_CBR
+                : eAVEncCommonRateControlMode_PeakConstrainedVBR;
+            if (FAILED(_codecApi->SetValue(&CODECAPI_AVEncCommonRateControlMode, &rc)))
+            {
+                rc.ulVal = eAVEncCommonRateControlMode_CBR;
+                _codecApi->SetValue(&CODECAPI_AVEncCommonRateControlMode, &rc);
+            }
 
-            VARIANT br{};
-            br.vt = VT_UI4;
-            br.ulVal = static_cast<ULONG>(_bitrateKbps) * 1000UL;
-            _codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &br);
-
-            VARIANT maxBr{};
-            maxBr.vt = VT_UI4;
-            maxBr.ulVal = static_cast<ULONG>(_bitrateKbps) * 1250UL;
-            _codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &maxBr);
-
-            VARIANT vbv{};
-            vbv.vt = VT_UI4;
-            vbv.ulVal = std::max<ULONG>(32768UL, static_cast<ULONG>(_bitrateKbps) * 55UL); // ~440ms VBV window bounds IDR UDP bursts over WAN/TURN
-            _codecApi->SetValue(&CODECAPI_AVEncCommonBufferSize, &vbv);
+            ApplyBitrateAttributesLocked(_bitrateKbps);
 
             VARIANT bframes{};
             bframes.vt = VT_UI4;
@@ -553,7 +570,7 @@ namespace
 
             VARIANT gop{};
             gop.vt = VT_UI4;
-            gop.ulVal = static_cast<ULONG>(std::clamp(_fps * 3, 45, 180)); // ~3s GOP reduces IDR bitrate overhead on slow links
+            gop.ulVal = static_cast<ULONG>(std::clamp(_fps * 5, 90, 300)); // ~5s GOP prevents unrequested IDR spikes on slow links
             _codecApi->SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
             _lastAppliedBitrateKbps = _bitrateKbps;
         }
@@ -570,14 +587,18 @@ namespace
             outType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
             outType->SetUINT32(MF_MT_AVG_BITRATE, static_cast<UINT32>(_bitrateKbps * 1000));
             outType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-            outType->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main);
+            outType->SetUINT32(MF_MT_MPEG2_PROFILE, _bitrateKbps <= 1000 ? eAVEncH264VProfile_Main : eAVEncH264VProfile_High);
             ::MFSetAttributeSize(outType.Get(), MF_MT_FRAME_SIZE, static_cast<UINT32>(_width), static_cast<UINT32>(_height));
             ::MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, static_cast<UINT32>(_fps), 1);
             ::MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
 
             if (FAILED(_mft->SetOutputType(0, outType.Get(), 0)))
             {
-                return false;
+                outType->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main);
+                if (FAILED(_mft->SetOutputType(0, outType.Get(), 0)))
+                {
+                    return false;
+                }
             }
 
             ComPtr<IMFMediaType> inType;
@@ -971,7 +992,7 @@ namespace
 
         int32_t SubmitAndDrainLocked(IMFSample* inputSample, bool usedGpuDirectPath)
         {
-            const int32_t gopFrames = std::clamp(_fps * 2, 30, 120);
+            const int32_t gopFrames = std::clamp(_fps * 5, 90, 300);
             if (_framesSinceKeyFrame >= gopFrames)
             {
                 _pendingKeyFrame = true;

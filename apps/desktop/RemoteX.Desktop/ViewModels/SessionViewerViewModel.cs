@@ -56,6 +56,7 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     private PendingRenderFrame? _pendingRenderFrame;
     private WriteableBitmap? _bitmapSlotA;
     private WriteableBitmap? _bitmapSlotB;
+    private Vector _videoBitmapDpi = new(96, 96);
     private bool _useSlotBNext;
     private int _renderScheduled;
     private double _rollingRenderMs;
@@ -249,6 +250,9 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     private CancellationTokenSource? _sessionLifecycleCts;
 
     public event EventHandler<RemoteControlRequestViewModel?>? HostControlPromptChanged;
+    public event EventHandler<RemoteControlRequestViewModel?>? FileApprovalPromptChanged;
+    private readonly Queue<(StreamingSessionCoordinator Coordinator, IncomingFileOfferEventArgs Offer)> _fileApprovals = new();
+    private bool _fileApprovalInProgress;
     public event EventHandler<bool>? HostControlActiveChanged;
     public event EventHandler? LanViewerSessionDisconnected;
     public event EventHandler? ReturnToDashboardRequested;
@@ -307,7 +311,8 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     public ObservableCollection<MonitorOptionItem> MonitorOptions { get; } = [];
     public ObservableCollection<FileTransferItemViewModel> FileTransfers { get; } = [];
 
-    public IReadOnlyList<PreferredResolution> ResolutionOptions { get; } = [PreferredResolution.Hd720p, PreferredResolution.Fhd1080p];
+    public IReadOnlyList<PreferredResolution> ResolutionOptions { get; } =
+        [PreferredResolution.Hd720p, PreferredResolution.Fhd1080p, PreferredResolution.Qhd1440p, PreferredResolution.Uhd4K];
     public IReadOnlyList<PreferredFrameRate> FrameRateOptions { get; } = [PreferredFrameRate.Fps30, PreferredFrameRate.Fps60];
     public IReadOnlyList<VideoQualityPreset> QualityPresetOptions { get; } = Enum.GetValues<VideoQualityPreset>();
 
@@ -650,6 +655,9 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
         IsToolbarVisible = true;
         NotifyToolbarProperties();
         HostControlPromptChanged?.Invoke(this, null);
+        _fileApprovals.Clear();
+        _fileApprovalInProgress = false;
+        FileApprovalPromptChanged?.Invoke(this, null);
         HostControlActiveChanged?.Invoke(this, false);
         ApplyControlPermissionState(RemoteControlPermissionState.Disabled, "Stream stopped.");
         ApplyClipboardPermissionState(ClipboardSyncState.Disabled, "Stream stopped.");
@@ -879,10 +887,16 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
 
     private void OnCoordinatorControlPermissionRequested(object? sender, string message)
     {
-        Dispatcher.UIThread.Post(() =>
+        Dispatcher.UIThread.Post(async () =>
         {
             if (!IsHostSession || _streamingCoordinator is null)
             {
+                return;
+            }
+
+            if (_session?.AuthorizedByAccessCode == true)
+            {
+                await _streamingCoordinator.DenyRemoteControlAsync("Remote control was stopped by the host.");
                 return;
             }
 
@@ -934,10 +948,16 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
 
     private void OnCoordinatorClipboardPermissionRequested(object? sender, string message)
     {
-        Dispatcher.UIThread.Post(() =>
+        Dispatcher.UIThread.Post(async () =>
         {
             if (!IsHostSession || _streamingCoordinator is null)
             {
+                return;
+            }
+
+            if (_session?.AuthorizedByAccessCode == true)
+            {
+                await _streamingCoordinator.DenyClipboardSyncAsync("Clipboard synchronization was stopped by the host.");
                 return;
             }
 
@@ -1004,7 +1024,7 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
 
     private void OnCoordinatorAudioPermissionRequested(object? sender, string message)
     {
-        Dispatcher.UIThread.Post(() =>
+        Dispatcher.UIThread.Post(async () =>
         {
             if (!IsHostSession || _streamingCoordinator is null)
             {
@@ -1012,6 +1032,14 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
             }
 
             bool settingAllows = _settingsService.CurrentSettings.AllowRemoteAudioSharing;
+            if (_session?.AuthorizedByAccessCode == true)
+            {
+                if (settingAllows)
+                    await _streamingCoordinator.GrantAudioAsync("System audio is enabled in host settings.");
+                else
+                    await _streamingCoordinator.DenyAudioAsync("System audio is disabled in host settings.");
+                return;
+            }
             string warning = settingAllows
                 ? "Allowing streams live host system audio (48 kHz Opus over DTLS-SRTP) for this session only. Click Stop Audio at any time to stop immediately."
                 : "Note: Remote system audio is blocked by default in Settings. Approving enables system audio streaming for this session only.";
@@ -1050,59 +1078,77 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
     {
         Dispatcher.UIThread.Post(() =>
         {
-            if (_streamingCoordinator is null)
+            if (sender is not StreamingSessionCoordinator coordinator || coordinator != _streamingCoordinator)
             {
                 return;
             }
-
-            string sizeText = FileTransferItemViewModel.FormatSize(offer.TotalBytes);
-            string hashPreview = offer.ExpectedSha256Hex.Length >= 12
-                ? offer.ExpectedSha256Hex[..12]
-                : offer.ExpectedSha256Hex;
-
-            var prompt = new RemoteControlRequestViewModel(
-                RemoteDisplayName,
-                RemoteDeviceId,
-                offer.SanitizedFileName,
-                async () =>
-                {
-                    HostControlPromptChanged?.Invoke(this, null);
-                    if (_streamingCoordinator is not { } coord)
-                    {
-                        return;
-                    }
-
-                    IFileDialogService? dialogService = _serviceProvider.GetService<IFileDialogService>();
-                    string? destinationPath = dialogService is not null
-                        ? await dialogService.PickSaveFileAsync($"Save Incoming File ({sizeText})", offer.SanitizedFileName)
-                        : null;
-
-                    if (string.IsNullOrWhiteSpace(destinationPath))
-                    {
-                        await coord.RejectFileTransferAsync(offer.TransferId, "Save dialog cancelled.");
-                        return;
-                    }
-
-                    IsDisplaySettingsOpen = false;
-                    IsFileTransferPanelOpen = true;
-                    await coord.AcceptFileTransferAsync(offer.TransferId, destinationPath, overwrite: true);
-                },
-                async () =>
-                {
-                    HostControlPromptChanged?.Invoke(this, null);
-                    if (_streamingCoordinator is not null)
-                    {
-                        await _streamingCoordinator.RejectFileTransferAsync(offer.TransferId, "Declined by recipient.");
-                    }
-                },
-                title: "Incoming File Transfer",
-                subtitle: $"{offer.SanitizedFileName} ({sizeText})",
-                warningText: $"Peer wants to send '{offer.SanitizedFileName}' ({sizeText}, SHA-256: {hashPreview}…). Files are verified before saving and never executed automatically.",
-                allowLabel: "Accept & Save As...",
-                denyLabel: "Reject File");
-
-            HostControlPromptChanged?.Invoke(this, prompt);
+            _fileApprovals.Enqueue((coordinator, offer));
+            _ = ShowNextFileApprovalAsync();
         });
+    }
+
+    private async Task ShowNextFileApprovalAsync()
+    {
+        if (_fileApprovalInProgress || !_fileApprovals.TryDequeue(out var pending))
+        {
+            return;
+        }
+
+        var (coordinator, offer) = pending;
+        _fileApprovalInProgress = true;
+        await coordinator.SetFileApprovalActiveAsync(true);
+        if (coordinator != _streamingCoordinator)
+        {
+            return;
+        }
+        string size = FileTransferItemViewModel.FormatSize(offer.TotalBytes);
+        var prompt = new RemoteControlRequestViewModel(
+            RemoteDisplayName, RemoteDeviceId, offer.SanitizedFileName,
+            () => ResolveFileApprovalAsync(coordinator, offer, accept: true),
+            () => ResolveFileApprovalAsync(coordinator, offer, accept: false),
+            title: "Incoming file",
+            subtitle: $"{offer.SanitizedFileName} ({size})",
+            warningText: "Select a destination to accept this file. Remote input is paused during approval.",
+            allowLabel: "Accept and save",
+            denyLabel: "Reject");
+        FileApprovalPromptChanged?.Invoke(this, prompt);
+    }
+
+    private async Task ResolveFileApprovalAsync(
+        StreamingSessionCoordinator coordinator, IncomingFileOfferEventArgs offer, bool accept)
+    {
+        FileApprovalPromptChanged?.Invoke(this, null);
+        try
+        {
+            IFileDialogService? dialog = _serviceProvider.GetService<IFileDialogService>();
+            string? destination = accept && dialog is not null
+                ? await dialog.PickSaveFileAsync("Save incoming file", offer.SanitizedFileName)
+                : null;
+            if (coordinator != _streamingCoordinator)
+            {
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(destination))
+            {
+                await coordinator.RejectFileTransferAsync(offer.TransferId, "Declined by recipient.");
+                return;
+            }
+
+            IsDisplaySettingsOpen = false;
+            IsFileTransferPanelOpen = true;
+            await coordinator.AcceptFileTransferAsync(offer.TransferId, destination, overwrite: true);
+        }
+        finally
+        {
+            if (coordinator == _streamingCoordinator)
+            {
+                _fileApprovalInProgress = false;
+                if (_fileApprovals.Count == 0)
+                    await coordinator.SetFileApprovalActiveAsync(false);
+                else
+                    await ShowNextFileApprovalAsync();
+            }
+        }
     }
 
     private void OnCoordinatorFileTransferProgressChanged(object? sender, FileTransferProgress progress)
@@ -1871,12 +1917,13 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
             WriteableBitmap? targetBitmap = _useSlotBNext ? _bitmapSlotB : _bitmapSlotA;
             if (targetBitmap is null ||
                 targetBitmap.PixelSize.Width != width ||
-                targetBitmap.PixelSize.Height != height)
+                targetBitmap.PixelSize.Height != height ||
+                targetBitmap.Dpi != _videoBitmapDpi)
             {
                 targetBitmap?.Dispose();
                 targetBitmap = new WriteableBitmap(
                     new PixelSize(width, height),
-                    new Vector(96, 96),
+                    _videoBitmapDpi,
                     PixelFormat.Bgra8888,
                     AlphaFormat.Opaque);
 
@@ -1939,6 +1986,14 @@ public sealed partial class SessionViewerViewModel : ViewModelBase
                 ArrayPool<byte>.Shared.Return(frame.Buffer);
             }
         }
+    }
+
+    internal void SetVideoRenderScaling(double scaling)
+    {
+        // Keep WriteableBitmap at 96 DPI: Avalonia's Image.Render treats Source.Size as source pixels,
+        // which crops frames to 1/scaling when bitmap DPI != 96.
+        _ = scaling;
+        _videoBitmapDpi = new Vector(96, 96);
     }
 
     private void ClearPendingRenderFrame()

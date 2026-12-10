@@ -18,10 +18,10 @@
 
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
           <controls:ConnectionBadge
-              BadgeBackground="{Binding ConnectionState, Converter={x:Static conv:ConnectionStateBrushConverter.Background}}"
-              IndicatorBrush="{Binding ConnectionState, Converter={x:Static conv:ConnectionStateBrushConverter.Foreground}}">
+              BadgeBackground="{Binding DisplayConnectionState, Converter={x:Static conv:ConnectionStateBrushConverter.Background}}"
+              IndicatorBrush="{Binding DisplayConnectionState, Converter={x:Static conv:ConnectionStateBrushConverter.Foreground}}">
             <TextBlock FontSize="12.5" FontWeight="SemiBold"
-                       Foreground="{Binding ConnectionState, Converter={x:Static conv:ConnectionStateBrushConverter.Foreground}}"
+                       Foreground="{Binding DisplayConnectionState, Converter={x:Static conv:ConnectionStateBrushConverter.Foreground}}"
                        Text="{Binding ConnectionStateLabel}" />
           </controls:ConnectionBadge>
           <Button Classes="glass"
@@ -42,7 +42,7 @@
         <StackPanel Grid.Column="0" Spacing="18">
 
           <!-- Hero Device Identity Surface -->
-          <controls:FloatingPanel CornerRadius="22" SurfacePadding="24">
+          <controls:FloatingPanel CornerRadius="10" SurfacePadding="24">
             <StackPanel Spacing="20">
               <Grid ColumnDefinitions="*,Auto">
                 <StackPanel Spacing="2">
@@ -54,13 +54,15 @@
                                           IndicatorBrush="{DynamicResource AccentPrimaryBrush}">
                   <TextBlock FontSize="11.5" FontWeight="SemiBold"
                              Foreground="{DynamicResource AccentPrimaryBrush}"
-                             Text="Explicit Consent" />
+                             Text="Single-use code" />
                 </controls:ConnectionBadge>
               </Grid>
+              <TextBlock Classes="muted" TextWrapping="Wrap"
+                         Text="For online sessions, the access code grants screen, keyboard, mouse, and text clipboard access." />
 
               <!-- Hero Device ID -->
               <Border Classes="glass-well" CornerRadius="14" Padding="18,16">
-                <Grid ColumnDefinitions="*,Auto">
+                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
                   <StackPanel Spacing="4">
                     <TextBlock Classes="group-header" Text="MY DEVICE ID" />
                     <TextBlock Classes="hero-mono" Text="{Binding DeviceIdText}" />
@@ -74,6 +76,12 @@
                       <TextBlock Text="Copy ID" />
                     </StackPanel>
                   </Button>
+                  <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="0,8,0,0" Spacing="6"
+                              IsVisible="{Binding OnlineDeviceStatus, Converter={x:Static conv:StringNotEmptyConverter.Instance}}">
+                    <TextBlock Classes="muted" TextWrapping="Wrap" Text="{Binding OnlineDeviceStatus}" />
+                    <Button Classes="glass" Content="Retry online connection" IsVisible="{Binding CanRetryOnlineConnection}"
+                            Command="{Binding RetryOnlineConnectionCommand}" />
+                  </StackPanel>
                 </Grid>
               </Border>
 
@@ -187,13 +195,13 @@
 
         <!-- Right Prominent Connection Column -->
         <StackPanel Grid.Column="2" Spacing="18">
-          <controls:FloatingPanel CornerRadius="22" SurfacePadding="24">
+          <controls:FloatingPanel CornerRadius="10" SurfacePadding="24">
             <StackPanel Spacing="18">
               <StackPanel Spacing="3">
                 <TextBlock Classes="group-header" Text="REMOTE SESSION" />
                 <TextBlock FontSize="18" FontWeight="SemiBold" Text="Connect to Device" />
                 <TextBlock Classes="muted" TextWrapping="Wrap"
-                           Text="Enter a target Device ID to open an encrypted session." />
+                           Text="Enter the device ID and access code shown on the remote device." />
               </StackPanel>
 
               <StackPanel Spacing="6">
@@ -208,7 +216,7 @@
               <StackPanel Spacing="6">
                 <TextBlock Classes="label" Text="Temporary Access Code" />
                 <TextBox Classes="glass-input"
-                         PlaceholderText="Required for LAN Direct mode"
+                         PlaceholderText="K7M9-P2XQ"
                          Text="{Binding QuickAccessCodeInput}" />
               </StackPanel>
 
@@ -229,23 +237,6 @@
                 </StackPanel>
               </Button>
 
-              <Border Background="{DynamicResource AccentSoftBrush}"
-                      BorderBrush="{DynamicResource AccentSoftBorderBrush}"
-                      BorderThickness="1"
-                      CornerRadius="12"
-                      Padding="13,11">
-                <Grid ColumnDefinitions="Auto,*">
-                  <PathIcon Data="{StaticResource IconShield}" Width="16" Height="16"
-                            VerticalAlignment="Top" Margin="0,2,0,0"
-                            Foreground="{DynamicResource AccentPrimaryBrush}" />
-                  <TextBlock Grid.Column="1"
-                             Margin="10,0,0,0"
-                             FontSize="11.5"
-                             Foreground="{DynamicResource TextSecondaryBrush}"
-                             TextWrapping="Wrap"
-                             Text="DTLS-SRTP media encryption, explicit host consent, and per-session opt-in audio, clipboard, and file sharing." />
-                </Grid>
-              </Border>
             </StackPanel>
           </controls:FloatingPanel>
 

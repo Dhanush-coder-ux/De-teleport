@@ -80,6 +80,11 @@ public sealed class BackendSignalingClient : IBackendSignalingClient
 
             return OperationResult.Success();
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            SetState(BackendConnectionState.Disconnected);
+            throw;
+        }
         finally
         {
             _connectGate.Release();
@@ -138,9 +143,8 @@ public sealed class BackendSignalingClient : IBackendSignalingClient
 
     public ISignalingChannel CreateSessionChannel(Guid sessionId)
     {
-        var channel = new BackendSignalingChannel(this, sessionId, () => _channels.TryRemove(sessionId, out _));
-        _channels[sessionId] = channel;
-        return channel;
+        return _channels.GetOrAdd(sessionId, id =>
+            new BackendSignalingChannel(this, id, () => _channels.TryRemove(id, out _)));
     }
 
     private async Task<OperationResult> OpenSocketOnceAsync(CancellationToken ct)
@@ -154,6 +158,7 @@ public sealed class BackendSignalingClient : IBackendSignalingClient
 
         Uri wsUri = BuildWebSocketUri(_apiClient.BaseAddress);
         var ws = new ClientWebSocket();
+        ws.Options.CollectHttpResponseDetails = true;
         ws.Options.SetRequestHeader("Authorization", $"Bearer {tokenRes.Value}");
         ws.Options.AddSubProtocol("remotex-v1");
         ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(10);
@@ -162,14 +167,22 @@ public sealed class BackendSignalingClient : IBackendSignalingClient
         {
             await ws.ConnectAsync(wsUri, ct).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            ws.Dispose();
+            throw;
+        }
         catch (Exception ex)
         {
+            bool routeMissing = ws.HttpStatusCode == System.Net.HttpStatusCode.NotFound;
             ws.Dispose();
             _logger.LogWarning(ex, "WebSocket handshake failed for {Uri}", wsUri);
             return OperationResult.Failure(
                 ErrorCode.TransportFailure,
                 "WebSocket handshake failed.",
-                $"Could not connect WebSocket signaling to {wsUri}.",
+                routeMissing
+                    ? "The server returned 404 for online signaling. Check WebSocket forwarding in its reverse proxy."
+                    : $"Could not connect WebSocket signaling to {wsUri}.",
                 isTransient: true);
         }
 
@@ -339,11 +352,15 @@ public sealed class BackendSignalingClient : IBackendSignalingClient
                 string viewerCode = TryGetString(env.Payload, "viewer_device_code") ?? "000-000-000";
                 string viewerName = TryGetString(env.Payload, "viewer_name") ?? "Remote Viewer";
                 DateTimeOffset expiresAt = TryGetDateTimeOffset(env.Payload, "expires_at") ?? DateTimeOffset.UtcNow.AddSeconds(45);
-                IncomingSessionInviteReceived?.Invoke(this, new BackendIncomingInvite(sid, viewerId, viewerCode, viewerName, expiresAt));
+                string? accessCode = TryGetString(env.Payload, "access_code");
+                IncomingSessionInviteReceived?.Invoke(this, new BackendIncomingInvite(sid, viewerId, viewerCode, viewerName, expiresAt, accessCode));
                 break;
             }
             case "session.accept" when env.SessionId is Guid sid:
             {
+                // The host starts negotiation immediately after accepting a valid access code.
+                // Keep signaling that arrives before the viewer finishes creating its session.
+                CreateSessionChannel(sid);
                 string hostName = TryGetString(env.Payload, "host_name") ?? "Remote Host";
                 SessionAcceptedReceived?.Invoke(this, (sid, hostName));
                 break;

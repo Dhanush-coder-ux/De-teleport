@@ -12,7 +12,7 @@ public static class BackendModule
         services.AddHttpClient(BackendApiClient.HttpClientName, client =>
         {
             client.Timeout = TimeSpan.FromSeconds(30);
-        });
+        }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 
         services.AddSingleton<IBackendAuthenticationService, BackendAuthenticationService>();
         services.AddSingleton<IBackendApiClient, BackendApiClient>();

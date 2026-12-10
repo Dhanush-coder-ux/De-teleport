@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using RemoteX.Application.Services;
+using RemoteX.Domain.Entities;
 using RemoteX.Domain.Enums;
 using Xunit;
 
@@ -7,6 +8,14 @@ namespace RemoteX.UnitTests;
 
 public sealed class SettingsServiceTests
 {
+    [Theory]
+    [InlineData("http://157.180.41.252:8090/", AppSettings.DefaultBackendBaseUrl)]
+    [InlineData("https://private.example.com/", "https://private.example.com")]
+    public void MigratesPreviousDefaultAndPreservesCustomServers(string saved, string expected)
+    {
+        Assert.Equal(expected, (new AppSettings { BackendBaseUrl = saved }).Sanitize().BackendBaseUrl);
+    }
+
     [Fact]
     public async Task LoadAndUpdate_PersistsAndSanitizesSettings()
     {

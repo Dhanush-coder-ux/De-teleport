@@ -60,13 +60,13 @@ public sealed partial class SettingsViewModel : ViewModelBase
     private SignalingConnectionMode _selectedSignalingMode = SignalingConnectionMode.LanDirect;
 
     [ObservableProperty]
-    private string _backendBaseUrl = "http://157.180.41.252:8090";
+    private string _backendBaseUrl = AppSettings.DefaultBackendBaseUrl;
 
     [ObservableProperty]
-    private string _backendEmail = string.Empty;
+    private string? _backendDeviceCode;
 
     [ObservableProperty]
-    private string _backendPassword = string.Empty;
+    private string? _backendConnectionError;
 
     [ObservableProperty]
     private bool _isBackendBusy;
@@ -75,7 +75,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     private bool _isBackendAuthenticated;
 
     [ObservableProperty]
-    private string _backendAccountStatus = "Signed out (LAN Direct mode works without backend)";
+    private string _backendAccountStatus = "Signed out";
 
     [ObservableProperty]
     private string _backendDeviceStatus = "Not registered";
@@ -117,11 +117,11 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [ObservableProperty]
     private bool _allowRemoteAudioSharing;
 
-    public bool RequireExplicitApproval => true;
 
     public IReadOnlyList<AppThemePreference> ThemeOptions { get; } = Enum.GetValues<AppThemePreference>();
     public IReadOnlyList<string> LanguageOptions { get; } = ["English (US)"];
-    public IReadOnlyList<PreferredResolution> ResolutionOptions { get; } = [PreferredResolution.Hd720p, PreferredResolution.Fhd1080p];
+    public IReadOnlyList<PreferredResolution> ResolutionOptions { get; } =
+        [PreferredResolution.Hd720p, PreferredResolution.Fhd1080p, PreferredResolution.Qhd1440p, PreferredResolution.Uhd4K];
     public IReadOnlyList<PreferredFrameRate> FrameRateOptions { get; } = [PreferredFrameRate.Fps30, PreferredFrameRate.Fps60];
     public IReadOnlyList<VideoQualityPreset> QualityPresetOptions { get; } = Enum.GetValues<VideoQualityPreset>();
     public IReadOnlyList<int> PairingExpirationMinuteOptions { get; } = [1, 5, 10, 15, 30, 60];
@@ -157,11 +157,14 @@ public sealed partial class SettingsViewModel : ViewModelBase
         RefreshBackendLabels();
     }
 
-    public async Task LoadAsync()
+    public async Task LoadAsync(CancellationToken ct = default)
     {
-        await _settingsService.LoadAsync();
-        ApplyFromModel(_settingsService.CurrentSettings);
+        await _settingsService.LoadAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        ApplyCurrentSettings();
     }
+
+    internal void ApplyCurrentSettings() => ApplyFromModel(_settingsService.CurrentSettings);
 
     private void ApplyFromModel(AppSettings settings)
     {
@@ -248,7 +251,11 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [RelayCommand]
     private async Task ResetDefaultsAsync()
     {
-        var result = await _settingsService.ResetToDefaultsAsync();
+        var result = await _settingsService.UpdateAsync(current => AppSettings.CreateDefaults() with
+        {
+            BackendBaseUrl = current.BackendBaseUrl,
+            SignalingMode = current.SignalingMode
+        });
         if (result.IsSuccess && result.Value is not null)
         {
             ApplyFromModel(result.Value);
@@ -268,14 +275,9 @@ public sealed partial class SettingsViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private async Task SignInBackendAsync() => await AuthenticateBackendAsync(isRegister: false);
-
-    [RelayCommand]
-    private async Task RegisterBackendAsync() => await AuthenticateBackendAsync(isRegister: true);
-
-    [RelayCommand]
     private async Task SignOutBackendAsync()
     {
+        if (IsBackendBusy) return;
         await _backendSignaling.DisconnectAsync();
         await _backendAuth.LogoutAsync();
         _backendDevices.ClearDeviceCredentials();
@@ -284,19 +286,24 @@ public sealed partial class SettingsViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private async Task ConnectBackendSignalingAsync()
+    public async Task ConnectBackendSignalingAsync(CancellationToken cancellationToken = default)
     {
         if (IsBackendBusy) return;
         IsBackendBusy = true;
+        BackendConnectionError = null;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(12));
+        CancellationToken ct = timeout.Token;
         try
         {
             _backendApiClient.SetBaseUrl(BackendBaseUrl);
             if (!_backendDevices.HasDeviceToken)
             {
-                var idRes = await _identityService.GetOrCreateIdentityAsync();
+                var idRes = await _identityService.GetOrCreateIdentityAsync(ct);
                 if (idRes.IsFailure || idRes.Value is null)
                 {
-                    _toastAction("Local device identity unavailable.", true);
+                    BackendConnectionError = "Local device identity unavailable.";
+                    _toastAction(BackendConnectionError, true);
                     return;
                 }
 
@@ -305,56 +312,30 @@ public sealed partial class SettingsViewModel : ViewModelBase
                     idRes.Value.DeviceAlias,
                     idRes.Value.DeviceId.Value,
                     os,
-                    idRes.Value.DeviceId.Value);
+                    idRes.Value.DeviceId.Value, ct);
                 if (reg.IsFailure)
                 {
-                    _toastAction(reg.Error!.DisplayMessage, true);
+                    BackendConnectionError = reg.Error!.DisplayMessage;
+                    _toastAction(BackendConnectionError, true);
                     return;
                 }
             }
 
-            var wsRes = await _backendSignaling.ConnectAsync();
             RefreshBackendLabels();
+            var wsRes = await _backendSignaling.ConnectAsync(ct);
+            BackendConnectionError = wsRes.Error?.DisplayMessage;
             _toastAction(
                 wsRes.IsSuccess ? "Connected to centralized backend signaling." : wsRes.Error!.DisplayMessage,
                 wsRes.IsFailure);
         }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            BackendConnectionError = "The online connection timed out. You can retry from Home.";
+            _toastAction(BackendConnectionError, true);
+        }
         finally
         {
-            IsBackendBusy = false;
-        }
-    }
-
-    private async Task AuthenticateBackendAsync(bool isRegister)
-    {
-        if (IsBackendBusy) return;
-        if (string.IsNullOrWhiteSpace(BackendEmail) || string.IsNullOrWhiteSpace(BackendPassword))
-        {
-            _toastAction("Enter account email and password.", true);
-            return;
-        }
-
-        IsBackendBusy = true;
-        try
-        {
-            _backendApiClient.SetBaseUrl(BackendBaseUrl);
-            var res = isRegister
-                ? await _backendAuth.RegisterAsync(BackendEmail.Trim(), BackendPassword)
-                : await _backendAuth.LoginAsync(BackendEmail.Trim(), BackendPassword);
-
-            BackendPassword = string.Empty; // Never retain plaintext password in VM state
             RefreshBackendLabels();
-
-            if (res.IsFailure)
-            {
-                _toastAction(res.Error!.DisplayMessage, true);
-                return;
-            }
-
-            _toastAction(isRegister ? "Registered and signed in to backend." : "Signed in to backend.", false);
-        }
-        finally
-        {
             IsBackendBusy = false;
         }
     }
@@ -364,10 +345,11 @@ public sealed partial class SettingsViewModel : ViewModelBase
         IsBackendAuthenticated = _backendAuth.IsAuthenticated;
         BackendAccountStatus = _backendAuth.IsAuthenticated && _backendAuth.CurrentUser is not null
             ? $"Signed in as {_backendAuth.CurrentUser.Email}"
-            : "Signed out (LAN Direct mode works without backend)";
+            : "Signed out";
         BackendDeviceStatus = _backendDevices.CurrentDevice is not null
             ? $"{_backendDevices.CurrentDevice.DeviceName} ({_backendDevices.CurrentDevice.DeviceCode})"
             : "Not registered";
+        BackendDeviceCode = _backendDevices.CurrentDevice?.DeviceCode;
         BackendSignalingStateText = _backendSignaling.ConnectionState.ToString();
     }
 }

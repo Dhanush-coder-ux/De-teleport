@@ -24,9 +24,21 @@ public sealed partial class HomeViewModel : ViewModelBase
 
     private readonly Action<NavigationSection, string?> _navigateAction;
     private readonly Action<string, bool> _toastAction;
+    private string? _localDeviceId;
+    private bool _usesOnlineDevice;
+    private BackendConnectionState _onlineConnectionState;
 
     [ObservableProperty]
-    private string _deviceIdText = "--- --- ---";
+    [NotifyCanExecuteChangedFor(nameof(CopyDeviceIdCommand))]
+    private string _deviceIdText = "Pending registration";
+
+    [ObservableProperty]
+    private string? _onlineDeviceStatus;
+
+    [ObservableProperty]
+    private bool _canRetryOnlineConnection;
+
+    public Func<Task>? ReconnectOnlineDeviceAsync { get; set; }
 
     [ObservableProperty]
     private string _deviceAlias = "De-Tele Workstation";
@@ -101,19 +113,19 @@ public sealed partial class HomeViewModel : ViewModelBase
 
     public bool IsOnline => ConnectionState != ConnectionState.Offline;
 
-    public async Task InitializeAsync()
+    public async Task InitializeAsync(CancellationToken ct = default)
     {
-        var idResult = await _identityService.GetOrCreateIdentityAsync();
+        var idResult = await _identityService.GetOrCreateIdentityAsync(ct);
         if (idResult.IsSuccess && idResult.Value is not null)
         {
-            DeviceIdText = idResult.Value.DeviceId.Value;
+            _localDeviceId = idResult.Value.DeviceId.Value;
+            DeviceIdText = _localDeviceId;
             DeviceAlias = idResult.Value.DeviceAlias;
         }
 
         _pairingCodeService.GetOrIssueActiveCredential();
         RefreshCredentialDisplay();
         UpdateState(_stateService.CurrentState);
-        await LoadRecentPreviewAsync();
     }
 
     public void RefreshCountdownTick()
@@ -166,8 +178,10 @@ public sealed partial class HomeViewModel : ViewModelBase
     private void UpdateState(ConnectionState state)
     {
         ConnectionState = state;
-        ConnectionStateLabel = state switch
+        OnPropertyChanged(nameof(DisplayConnectionState));
+        ConnectionStateLabel = DisplayConnectionState switch
         {
+            ConnectionState.Offline when _usesOnlineDevice && state == ConnectionState.Online => "Online signaling unavailable",
             ConnectionState.Offline => "Offline",
             ConnectionState.Online => "Online — Ready for connections",
             ConnectionState.Connecting => "Connecting...",
@@ -181,6 +195,30 @@ public sealed partial class HomeViewModel : ViewModelBase
         OnPropertyChanged(nameof(IsOnline));
     }
 
+    public ConnectionState DisplayConnectionState =>
+        _usesOnlineDevice && ConnectionState == ConnectionState.Online &&
+        _onlineConnectionState != BackendConnectionState.Connected
+            ? _onlineConnectionState is BackendConnectionState.Connecting or BackendConnectionState.Reconnecting
+                ? ConnectionState.Connecting : ConnectionState.Offline
+            : ConnectionState;
+
+    public void UpdateOnlineDevice(
+        bool usesOnlineDevice, string? registeredCode, BackendConnectionState state, string? error, bool busy)
+    {
+        _usesOnlineDevice = usesOnlineDevice;
+        _onlineConnectionState = state;
+        DeviceIdText = (usesOnlineDevice ? registeredCode : _localDeviceId) ?? "Pending registration";
+        OnlineDeviceStatus = !usesOnlineDevice || state == BackendConnectionState.Connected
+            ? null : error ?? (busy && registeredCode is null
+            ? "Registering this device…"
+            : "Online connections need a signaling connection.");
+        CanRetryOnlineConnection = usesOnlineDevice && !busy && state != BackendConnectionState.Connected;
+        UpdateState(_stateService.CurrentState);
+    }
+
+    [RelayCommand]
+    private Task RetryOnlineConnectionAsync() => ReconnectOnlineDeviceAsync?.Invoke() ?? Task.CompletedTask;
+
     public async Task LoadRecentPreviewAsync()
     {
         var items = await _recentSessionService.GetRecentAsync();
@@ -193,7 +231,9 @@ public sealed partial class HomeViewModel : ViewModelBase
         HasRecentSessions = RecentPreview.Count > 0;
     }
 
-    [RelayCommand]
+    private bool CanCopyDeviceId() => DeviceId.TryParse(DeviceIdText, out _);
+
+    [RelayCommand(CanExecute = nameof(CanCopyDeviceId))]
     private async Task CopyDeviceIdAsync()
     {
         OperationResult result = await _clipboardService.CopyTextAsync(DeviceIdText, "Device ID");

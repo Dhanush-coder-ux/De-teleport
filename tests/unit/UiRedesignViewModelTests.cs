@@ -77,6 +77,34 @@ public sealed class UiRedesignViewModelTests
     }
 
     [Fact]
+    public async Task HomeDisplaysRegisteredDeviceIdWhenOnlineSignalingFails()
+    {
+        var (sp, tempDir) = BuildUiTestContainer();
+        try
+        {
+            var main = sp.GetRequiredService<MainWindowViewModel>();
+            sp.GetRequiredService<IConnectionStateService>().TransitionTo(ConnectionState.Online, "Test");
+            var home = main.HomeViewModel;
+            home.UpdateOnlineDevice(true, "111-222-333", BackendConnectionState.Faulted, "WebSocket unreachable", false);
+
+            Assert.Equal("111-222-333", home.DeviceIdText);
+            Assert.True(home.CopyDeviceIdCommand.CanExecute(null));
+            Assert.True(home.CanRetryOnlineConnection);
+            Assert.Equal(ConnectionState.Offline, home.DisplayConnectionState);
+            Assert.Equal("WebSocket unreachable", home.OnlineDeviceStatus);
+
+            home.UpdateOnlineDevice(true, "111-222-333", BackendConnectionState.Connected, "Old error", false);
+            Assert.Equal(ConnectionState.Online, home.DisplayConnectionState);
+            Assert.Null(home.OnlineDeviceStatus);
+        }
+        finally
+        {
+            await sp.DisposeAsync();
+            try { Directory.Delete(tempDir, recursive: true); } catch { /* best effort cleanup */ }
+        }
+    }
+
+    [Fact]
     public async Task MainWindowViewModel_ImmersiveSessionHidesDashboardChrome_AndRestoresOnReturnAndDisconnect()
     {
         var (sp, tempDir) = BuildUiTestContainer();
@@ -85,6 +113,9 @@ public sealed class UiRedesignViewModelTests
             var mainVm = sp.GetRequiredService<MainWindowViewModel>();
             Assert.True(mainVm.ShowDashboardChrome);
             Assert.False(mainVm.IsImmersiveSessionActive);
+            Assert.Null(mainVm.DashboardPage);
+            mainVm.ShowSignIn = false;
+            Assert.Same(mainVm.HomeViewModel, mainVm.DashboardPage);
 
             var hostId = DeviceId.Parse("111-222-333");
             var peerId = DeviceId.Parse("444-555-666");
@@ -204,14 +235,21 @@ public sealed class UiRedesignViewModelTests
             Assert.Equal("Lab PC", mainVm.MyDevicesViewModel.NewDeviceLabel);
             Assert.Equal("Testing machine", mainVm.MyDevicesViewModel.NewDeviceNotes);
 
-            // Verify WAN defaults & UI 720p/1080p-only resolution constraint
+            // Verify WAN defaults & 2K/4K resolution options
             var defaults = AppSettings.CreateDefaults();
-            Assert.Equal(PreferredResolution.Hd720p, defaults.PreferredResolution);
+            Assert.Equal(PreferredResolution.Qhd1440p, defaults.PreferredResolution);
             Assert.Equal(PreferredFrameRate.Fps30, defaults.PreferredFrameRate);
-            Assert.Equal(VideoQualityPreset.Balanced, defaults.VideoQualityPreset);
+            Assert.Equal(VideoQualityPreset.HighQuality, defaults.VideoQualityPreset);
 
-            Assert.Equal([PreferredResolution.Hd720p, PreferredResolution.Fhd1080p], mainVm.SettingsViewModel.ResolutionOptions);
-            Assert.Equal([PreferredResolution.Hd720p, PreferredResolution.Fhd1080p], mainVm.SessionViewerViewModel.ResolutionOptions);
+            PreferredResolution[] expectedResolutions =
+            [
+                PreferredResolution.Hd720p,
+                PreferredResolution.Fhd1080p,
+                PreferredResolution.Qhd1440p,
+                PreferredResolution.Uhd4K
+            ];
+            Assert.Equal(expectedResolutions, mainVm.SettingsViewModel.ResolutionOptions);
+            Assert.Equal(expectedResolutions, mainVm.SessionViewerViewModel.ResolutionOptions);
             Assert.Equal([PreferredFrameRate.Fps30, PreferredFrameRate.Fps60], mainVm.SettingsViewModel.FrameRateOptions);
             Assert.Equal("Performance", EnumDisplayConverter.Instance.Convert(VideoQualityPreset.LowBandwidth, typeof(string), null, CultureInfo.InvariantCulture));
             Assert.Equal("Balanced", EnumDisplayConverter.Instance.Convert(VideoQualityPreset.Balanced, typeof(string), null, CultureInfo.InvariantCulture));

@@ -178,6 +178,9 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
     public bool IsPeerConnected => _peerTransport.IsConnected;
     public WebRtcPeerRole Role { get; private set; }
     public Guid SessionId => _sessionId;
+    private ConnectionSession? _accessCodeSession;
+    private readonly Lock _inputPermissionSync = new();
+    private bool _fileApprovalActive;
     public RemoteControlPermissionState ControlPermissionState { get; private set; } = RemoteControlPermissionState.Disabled;
     public ClipboardSyncState ClipboardPermissionState => _clipboardCoordinator.PermissionState;
     public RemoteAudioShareState AudioPermissionState => _audioCoordinator.PermissionState;
@@ -251,7 +254,11 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         => _clipboardCoordinator.DenySyncAsync(reason, cancellationToken);
 
     public Task RevokeClipboardSyncAsync(string reason = "Clipboard synchronization stopped.", CancellationToken cancellationToken = default)
-        => _clipboardCoordinator.RevokeSyncAsync(reason, cancellationToken);
+    {
+        if (_accessCodeSession is not null)
+            _accessCodeSession.ClipboardStopped = true;
+        return _clipboardCoordinator.RevokeSyncAsync(reason, cancellationToken);
+    }
 
     public Task SetLocalClipboardPausedAsync(bool paused, CancellationToken cancellationToken = default)
         => _clipboardCoordinator.SetLocalPauseAsync(paused, cancellationToken);
@@ -295,6 +302,7 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         }
 
         Role = WebRtcPeerRole.HostSender;
+        _accessCodeSession = approvedSession.AuthorizedByAccessCode ? approvedSession : null;
         _sessionId = approvedSession.SessionId;
         _signaling = signaling;
         _currentTargetMonitor = targetMonitor;
@@ -460,7 +468,7 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                         VideoCodecKind.H264,
                         encodeWidth,
                         encodeHeight,
-                        _activeTargetFps,
+                        previous.Configuration.TargetFps,
                         bitrate,
                         PreferHardwareAcceleration: true));
                     await previous.DisposeAsync().ConfigureAwait(false);
@@ -478,6 +486,7 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
 
             await StartCaptureSessionLockedAsync(newMonitor, cancellationToken).ConfigureAwait(false);
             _encoder?.RequestKeyFrame();
+            await ResetRecoveryEncoderAsync().ConfigureAwait(false);
         }
         finally
         {
@@ -623,6 +632,7 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                 await StopCaptureSessionOnlyAsync().ConfigureAwait(false);
                 await StartCaptureSessionLockedAsync(_currentTargetMonitor, cancellationToken).ConfigureAwait(false);
             }
+            await ResetRecoveryEncoderAsync().ConfigureAwait(false);
 
             _logger.LogInformation(
                 "Updated host stream quality: {Width}x{Height}@{Fps}fps Preset={Preset} Bitrate={Bitrate}kbps",
@@ -645,8 +655,12 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
             return;
         }
 
-        _inputInjector.AuthorizeSession(_sessionId, reason);
-        SetPermissionState(RemoteControlPermissionState.Enabled, reason);
+        lock (_inputPermissionSync)
+        {
+            if (!_fileApprovalActive)
+                _inputInjector.AuthorizeSession(_sessionId, reason);
+            SetPermissionState(RemoteControlPermissionState.Enabled, reason);
+        }
         await SendControlSignalAsync(RemoteInputMessageType.PermissionGrant, reason, cancellationToken).ConfigureAwait(false);
     }
 
@@ -657,8 +671,11 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
             return;
         }
 
-        _inputInjector.RevokeSession(_sessionId, reason);
-        SetPermissionState(RemoteControlPermissionState.Disabled, reason);
+        lock (_inputPermissionSync)
+        {
+            _inputInjector.RevokeSession(_sessionId, reason);
+            SetPermissionState(RemoteControlPermissionState.Disabled, reason);
+        }
         await SendControlSignalAsync(RemoteInputMessageType.PermissionDeny, reason, cancellationToken).ConfigureAwait(false);
     }
 
@@ -669,14 +686,35 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
             return;
         }
 
-        _inputInjector.RevokeSession(_sessionId, reason);
+        lock (_inputPermissionSync)
+        {
+            if (_accessCodeSession is not null)
+                _accessCodeSession.ControlStopped = true;
+            _inputInjector.RevokeSession(_sessionId, reason);
+            SetPermissionState(RemoteControlPermissionState.Revoked, reason);
+        }
         await _inputInjector.ReleaseAllHeldInputsAsync(_sessionId, cancellationToken).ConfigureAwait(false);
-        SetPermissionState(RemoteControlPermissionState.Revoked, reason);
 
         if (_peerTransport.IsControlChannelOpen)
         {
             await SendControlSignalAsync(RemoteInputMessageType.PermissionRevoke, reason, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    public async Task SetFileApprovalActiveAsync(bool active)
+    {
+        if (Role != WebRtcPeerRole.HostSender || _sessionId == Guid.Empty)
+            return;
+        lock (_inputPermissionSync)
+        {
+            _fileApprovalActive = active;
+            if (active)
+                _inputInjector.RevokeSession(_sessionId, "A local file approval is open.");
+            else if (ControlPermissionState == RemoteControlPermissionState.Enabled && _peerTransport.IsControlChannelOpen)
+                _inputInjector.AuthorizeSession(_sessionId, "Local file approval closed.");
+        }
+        if (active)
+            await _inputInjector.ReleaseAllHeldInputsAsync(_sessionId).ConfigureAwait(false);
     }
 
     public async Task RequestRemoteControlAsync(CancellationToken cancellationToken = default)
@@ -840,10 +878,9 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
             return;
         }
 
-        // Milestone scope: clamp selectable UI resolutions cleanly to 720p or 1080p
-        PreferredResolution clampedRes = resolution == PreferredResolution.Fhd1080p
-            ? PreferredResolution.Fhd1080p
-            : PreferredResolution.Hd720p;
+        PreferredResolution clampedRes = resolution == PreferredResolution.Auto
+            ? PreferredResolution.Qhd1440p
+            : resolution;
         PreferredFrameRate clampedFps = frameRate == PreferredFrameRate.Fps60
             ? PreferredFrameRate.Fps60
             : PreferredFrameRate.Fps30;
@@ -872,20 +909,20 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
     private void PrepareRecoveryEncoder()
     {
         if (_recoveryEncoder is not null || _currentTargetMonitor is null || _encoder is null ||
-            _preferredResolution is not (PreferredResolution.Hd720p or PreferredResolution.Fhd1080p))
+            _preferredResolution is PreferredResolution.Auto)
         {
             return;
         }
 
-        double recoveryScale = _qualityPreset == VideoQualityPreset.HighQuality
-            ? AdaptiveBitrateController.HighQualityMinScale
-            : AdaptiveBitrateController.RecoveryScale;
-        int recoveryFps = _qualityPreset == VideoQualityPreset.HighQuality ? 12 : 15;
-        int recoveryBitrate = _qualityPreset == VideoQualityPreset.HighQuality ? 600 : 450;
+        bool preserveResolution = _qualityPreset == VideoQualityPreset.HighQuality;
+        var recoveryResolution = preserveResolution ? _preferredResolution : PreferredResolution.Hd720p;
+        double recoveryScale = preserveResolution ? 1 : AdaptiveBitrateController.RecoveryScale;
+        int recoveryFps = preserveResolution ? AdaptiveBitrateController.LowBandwidthEncoderFps : 15;
 
         (int width, int height) = ResolveTargetDimensions(_currentTargetMonitor.Width,
-            _currentTargetMonitor.Height, PreferredResolution.Hd720p, recoveryScale);
-        if (_encoder.Configuration.Width == width && _encoder.Configuration.Height == height)
+            _currentTargetMonitor.Height, recoveryResolution, recoveryScale);
+        if (_encoder.Configuration.Width == width && _encoder.Configuration.Height == height &&
+            (!preserveResolution || _encoder.Configuration.TargetFps == recoveryFps))
         {
             return;
         }
@@ -895,7 +932,7 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
             Width = width,
             Height = height,
             TargetFps = recoveryFps,
-            TargetBitrateKbps = recoveryBitrate
+            TargetBitrateKbps = preserveResolution ? 650 : 450
         };
         _recoveryEncoder = Task.Run<IVideoEncoder?>(() =>
         {
@@ -909,6 +946,15 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                 return null;
             }
         });
+    }
+
+    private async Task ResetRecoveryEncoderAsync()
+    {
+        var previous = _recoveryEncoder;
+        _recoveryEncoder = null;
+        PrepareRecoveryEncoder();
+        if (previous is not null && await previous.ConfigureAwait(false) is { } encoder)
+            await encoder.DisposeAsync().ConfigureAwait(false);
     }
 
     private IVideoEncoder CreatePrimedEncoder(VideoEncoderConfig config)
@@ -941,25 +987,33 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
             decision.RecommendedResolution, decision.ResolutionScaleFactor);
         VideoEncoderConfig configuration = _encoder.Configuration;
         bool changeSize = configuration.Width != targetW || configuration.Height != targetH;
+        int encoderFps = changeSize ? decision.TargetFps : configuration.TargetFps;
+        if (_qualityPreset == VideoQualityPreset.HighQuality)
+        {
+            if (decision.TargetFps <= 10)
+                encoderFps = AdaptiveBitrateController.LowBandwidthEncoderFps;
+            else if (decision.TargetFps >= 24 && configuration.TargetFps == AdaptiveBitrateController.LowBandwidthEncoderFps)
+                encoderFps = _preferredFps;
+        }
+        bool changeFormat = changeSize || encoderFps != configuration.TargetFps;
         bool changeTarget = _encoderTargetKbps != decision.TargetBitrateKbps ||
                             _activeTargetFps != decision.TargetFps;
         bool replaceForBitrate = false;
-        IVideoEncoder? standby = changeSize && _recoveryEncoder is { IsCompletedSuccessfully: true } recovery &&
+        IVideoEncoder? standby = changeFormat && _recoveryEncoder is { IsCompletedSuccessfully: true } recovery &&
             recovery.Result is { } ready && ready.Configuration.Width == targetW &&
-            ready.Configuration.Height == targetH && ready.Configuration.TargetFps == decision.TargetFps
+            ready.Configuration.Height == targetH && ready.Configuration.TargetFps == encoderFps
             ? ready
             : null;
         IVideoEncoder? previous = null;
         Stopwatch transition = Stopwatch.StartNew();
 
-        // Preparing a new size can take hundreds of milliseconds. Keep encoding at
-        // the current size until the replacement is ready to take its first live frame.
-        IVideoEncoder? prepared = changeSize && standby is null
+        // Keep the current encoder running while a new format is prepared.
+        IVideoEncoder? prepared = changeFormat && standby is null
             ? await Task.Run(() => CreatePrimedEncoder(configuration with
             {
                 Width = targetW,
                 Height = targetH,
-                TargetFps = decision.TargetFps,
+                TargetFps = encoderFps,
                 TargetBitrateKbps = decision.TargetBitrateKbps
             }), ct).ConfigureAwait(false)
             : null;
@@ -978,7 +1032,7 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         }
         try
         {
-            if (!changeSize && configuration.TargetBitrateKbps != decision.TargetBitrateKbps)
+            if (!changeFormat && configuration.TargetBitrateKbps != decision.TargetBitrateKbps)
             {
                 _encoder.UpdateBitrate(decision.TargetBitrateKbps);
                 // Some MFTs accept bitrate only when their media type is established.
@@ -991,7 +1045,7 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                 }
             }
 
-            if (changeSize || replaceForBitrate)
+            if (changeFormat || replaceForBitrate)
             {
                 IVideoEncoder? next = prepared ?? standby;
                 if (standby is not null)
@@ -1007,7 +1061,7 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                 {
                     Width = targetW,
                     Height = targetH,
-                    TargetFps = decision.TargetFps,
+                    TargetFps = encoderFps,
                     TargetBitrateKbps = decision.TargetBitrateKbps
                 });
                 previous = _encoder;
@@ -1027,7 +1081,7 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
             _encoderTargetKbps = decision.TargetBitrateKbps;
             _peerTransport.SetVideoTargetBitrate(_encoderTargetKbps);
 
-            if (changeSize || changeTarget || replaceForBitrate)
+            if (changeFormat || changeTarget || replaceForBitrate)
             {
                 _logger.LogInformation(
                     "Video adaptation: {Reason}, encoder {Width}x{Height}, capture limit {Fps} FPS, requested {TargetKbps} kbps, configured {ConfiguredKbps} kbps, standby {Standby}, transition {TransitionMs:F0} ms, preparation {PreparationMs:F0} ms off the encode lock",
@@ -1150,6 +1204,14 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                 try
                 {
                     await SendMonitorSyncToViewerAsync(_cts.Token).ConfigureAwait(false);
+                    if (_accessCodeSession is { } codeSession)
+                    {
+                        const string reason = "Authorized by the session access code.";
+                        if (!codeSession.ControlStopped)
+                            await GrantRemoteControlAsync(reason, _cts.Token).ConfigureAwait(false);
+                        if (!codeSession.ClipboardStopped)
+                            await GrantClipboardSyncAsync(reason, _cts.Token).ConfigureAwait(false);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -1253,8 +1315,11 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                 break;
 
             case RemoteInputMessageType.PermissionRevoke:
-                _inputInjector.RevokeSession(_sessionId, env.TextPayload ?? "Released by viewer.");
-                SetPermissionState(RemoteControlPermissionState.Disabled, "Viewer released remote control.");
+                lock (_inputPermissionSync)
+                {
+                    _inputInjector.RevokeSession(_sessionId, env.TextPayload ?? "Released by viewer.");
+                    SetPermissionState(RemoteControlPermissionState.Disabled, "Viewer released remote control.");
+                }
                 break;
 
             case RemoteInputMessageType.ReleaseAllInputs:
@@ -1291,9 +1356,7 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                         Enum.TryParse<PreferredFrameRate>(parts[1], true, out var reqFps) &&
                         Enum.TryParse<VideoQualityPreset>(parts[2], true, out var reqPreset))
                     {
-                        PreferredResolution safeRes = reqRes == PreferredResolution.Fhd1080p
-                            ? PreferredResolution.Fhd1080p
-                            : PreferredResolution.Hd720p;
+                        PreferredResolution safeRes = NormalizeRequestedResolution(reqRes);
                         PreferredFrameRate safeFps = reqFps == PreferredFrameRate.Fps60
                             ? PreferredFrameRate.Fps60
                             : PreferredFrameRate.Fps30;
@@ -2198,7 +2261,7 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
                                     DecoderFps: hasFreshViewerFeedback ? Volatile.Read(ref _remoteDecoderFps) : 0,
                                     EncoderFps: encoderFps,
                                     HasNetworkFeedback: (hasFreshViewerFeedback && _viewerHasNetworkFeedback) ||
-                                        stats.HasVideoReceptionReport || stats.RoundTripTimeMs > 0,
+                                        stats.HasVideoReceptionReport,
                                     ReceiverRtpKbps: observedGaps >= 0 ? receiveRateKbps : 0));
                                 await ApplyAbrDecisionAsync(decision, ct).ConfigureAwait(false);
                             }
@@ -2392,6 +2455,11 @@ public sealed class StreamingSessionCoordinator : IAsyncDisposable
         _encoderLock.Dispose();
         _cts.Dispose();
     }
+
+    internal static PreferredResolution NormalizeRequestedResolution(PreferredResolution requested)
+        => requested == PreferredResolution.Auto
+            ? PreferredResolution.Qhd1440p
+            : Enum.IsDefined(requested) ? requested : PreferredResolution.Qhd1440p;
 
     public static (int Width, int Height) ResolveTargetDimensions(
         int sourceWidth,

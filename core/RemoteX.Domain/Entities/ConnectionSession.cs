@@ -18,7 +18,8 @@ public sealed class ConnectionSession
         DateTimeOffset startedAtUtc,
         DateTimeOffset expiresAtUtc,
         RemoteDeviceInfo? remoteDeviceInfo = null,
-        bool isMockSession = false)
+        bool isMockSession = false,
+        bool authorizedByAccessCode = false)
     {
         SessionId = sessionId;
         RequestId = requestId;
@@ -30,6 +31,7 @@ public sealed class ConnectionSession
         ExpiresAtUtc = expiresAtUtc;
         RemoteDeviceInfo = remoteDeviceInfo;
         IsMockSession = isMockSession;
+        AuthorizedByAccessCode = authorizedByAccessCode;
         Quality = isMockSession ? ConnectionQuality.Good : ConnectionQuality.Unknown;
     }
 
@@ -43,6 +45,9 @@ public sealed class ConnectionSession
     public DateTimeOffset ExpiresAtUtc { get; }
     public RemoteDeviceInfo? RemoteDeviceInfo { get; }
     public bool IsMockSession { get; }
+    public bool AuthorizedByAccessCode { get; }
+    public bool ControlStopped { get; set; }
+    public bool ClipboardStopped { get; set; }
     public ConnectionQuality Quality { get; private set; }
     public DateTimeOffset? EndedAtUtc { get; private set; }
     public string? EndReason { get; private set; }

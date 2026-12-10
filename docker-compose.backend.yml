@@ -1,34 +1,37 @@
 services:
   backend:
-    image: dhanushkumar1511/d-teleport-backend:latest
+    image: ${DTELE_BACKEND_IMAGE:-dtele-backend:local}
+    build:
+      context: ${DTELE_BACKEND_CONTEXT:-../D-Teleport-Api/D-Tele-Backend}
+      dockerfile: Dockerfile
     container_name: remotex-backend
     restart: unless-stopped
     environment:
       APP_NAME: ${APP_NAME:-De-Tele Signaling Backend}
-      APP_ENV: ${APP_ENV:-development}
+      APP_ENV: ${APP_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       HOST: 0.0.0.0
       PORT: 8000
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-remotex}:${POSTGRES_PASSWORD:-remotex_dev_only_change_me}@postgres:5432/${POSTGRES_DB:-remotex}
-      DATABASE_SYNC_URL: postgresql+psycopg://${POSTGRES_USER:-remotex}:${POSTGRES_PASSWORD:-remotex_dev_only_change_me}@postgres:5432/${POSTGRES_DB:-remotex}
-      REDIS_URL: redis://:${REDIS_PASSWORD:-remotex_redis_dev_change_me}@redis:6379/0
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-jwt-secret-replace-before-staging-or-production-32bytes}
+      DATABASE_URL: "${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-remotex}:${POSTGRES_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-remotex}}"
+      DATABASE_SYNC_URL: "${DATABASE_SYNC_URL:-postgresql+psycopg://${POSTGRES_USER:-remotex}:${POSTGRES_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-remotex}}"
+      REDIS_URL: "${REDIS_URL:-redis://:${REDIS_PASSWORD:-}@redis:6379/0}"
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in the backend environment file}
       JWT_ISSUER: ${JWT_ISSUER:-remotex-backend}
       JWT_AUDIENCE: ${JWT_AUDIENCE:-remotex-clients}
+      DAUTH_CLIENT_SECRET: ${DAUTH_CLIENT_SECRET:?Set the DAuth account client secret}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       WS_ALLOWED_ORIGINS: ${WS_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,app://remotex}
-      STUN_SERVER_URLS: ${STUN_SERVER_URLS:-stun:127.0.0.1:3478,stun:stun.l.google.com:19302}
-      TURN_SERVER_URLS: ${TURN_SERVER_URLS:-turn:127.0.0.1:3478?transport=udp,turn:127.0.0.1:3478?transport=tcp}
+      STUN_SERVER_URLS: "${STUN_SERVER_URLS:-stun:${DTELE_TURN_HOST:-${DTELE_PUBLIC_HOST:-157.180.41.252}}:${TURN_LISTENING_PORT:-3478},stun:stun.l.google.com:19302}"
+      TURN_SERVER_URLS: "${TURN_SERVER_URLS:-turn:${DTELE_TURN_HOST:-${DTELE_PUBLIC_HOST:-157.180.41.252}}:${TURN_LISTENING_PORT:-3478}?transport=udp,turn:${DTELE_TURN_HOST:-${DTELE_PUBLIC_HOST:-157.180.41.252}}:${TURN_LISTENING_PORT:-3478}?transport=tcp}"
       TURNS_SERVER_URLS: ${TURNS_SERVER_URLS:-}
-      TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:-dev-only-turn-shared-secret-replace-before-prod-32b}
+      TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:?Set the same TURN_SHARED_SECRET as coturn}
       TURN_REALM: ${TURN_REALM:-remotex.local}
       TURN_CREDENTIAL_TTL_SECONDS: ${TURN_CREDENTIAL_TTL_SECONDS:-600}
       PUBSUB_CHANNEL_PREFIX: ${PUBSUB_CHANNEL_PREFIX:-remotex:signaling}
       PUBSUB_QUEUE_MAXSIZE: ${PUBSUB_QUEUE_MAXSIZE:-512}
-    ports:
-      - "${BACKEND_BIND_HOST:-127.0.0.1}:${BACKEND_PORT:-8000}:8000"
     networks:
       - remotex_internal
+      - backend_proxy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=3)"]
       interval: 15s
@@ -36,7 +39,34 @@ services:
       retries: 5
       start_period: 20s
 
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      DTELE_PUBLIC_HOST: ${DTELE_PUBLIC_HOST:-api.dtele.debuggerstechnologies.com}
+    ports:
+      - "${BACKEND_BIND_HOST:-0.0.0.0}:${BACKEND_PORT:-8090}:443/tcp"
+    volumes:
+      - type: bind
+        source: ./infra/backend/Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DTELE_TLS_DIRECTORY:?Set DTELE_TLS_DIRECTORY to the directory containing fullchain.pem and privkey.pem}
+        target: /run/dtele-tls
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - backend_proxy
+
 networks:
   remotex_internal:
     name: remotex_internal
     external: true
+  backend_proxy:

@@ -28,12 +28,14 @@ public sealed class SimulatedWanStreamingTests(ITestOutputHelper output)
     private static readonly MonitorDescriptor Monitor = new("simulation", "Moving desktop fixture", 1920, 1080, 0, 0, true);
 
     [Theory]
-    [InlineData(PreferredResolution.Hd720p, 1280, 720, false, PreferredFrameRate.Fps30)]
-    [InlineData(PreferredResolution.Fhd1080p, 1920, 1080, false, PreferredFrameRate.Fps30)]
-    [InlineData(PreferredResolution.Hd720p, 1280, 720, true, PreferredFrameRate.Fps30)]
-    [InlineData(PreferredResolution.Fhd1080p, 1920, 1080, false, PreferredFrameRate.Fps60)]
+    [InlineData(PreferredResolution.Hd720p, 1280, 720, false, PreferredFrameRate.Fps30, VideoQualityPreset.Balanced)]
+    [InlineData(PreferredResolution.Fhd1080p, 1920, 1080, false, PreferredFrameRate.Fps30, VideoQualityPreset.Balanced)]
+    [InlineData(PreferredResolution.Hd720p, 1280, 720, true, PreferredFrameRate.Fps30, VideoQualityPreset.Balanced)]
+    [InlineData(PreferredResolution.Fhd1080p, 1920, 1080, false, PreferredFrameRate.Fps60, VideoQualityPreset.HighQuality)]
+    [InlineData(PreferredResolution.Fhd1080p, 1920, 1080, false, PreferredFrameRate.Fps30, VideoQualityPreset.HighQuality)]
     public async Task SimulatedWan_MovingDesktop_LogsBothPeers(
-        PreferredResolution resolution, int width, int height, bool checkIdleResume, PreferredFrameRate targetFps)
+        PreferredResolution resolution, int width, int height, bool checkIdleResume, PreferredFrameRate targetFps,
+        VideoQualityPreset quality)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -66,6 +68,7 @@ public sealed class SimulatedWanStreamingTests(ITestOutputHelper output)
         var firstFrame = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var decodedAgeMs = new ConcurrentQueue<double>();
         int decoded = 0;
+        int unexpectedSize = 0;
         long maxGapTicks = 0;
         long lastTick = 0;
         long capStartedTicks = 0;
@@ -73,6 +76,8 @@ public sealed class SimulatedWanStreamingTests(ITestOutputHelper output)
         bool firstFallbackMatchesDesktop = false;
         viewer.RemoteFrameDecoded += (_, frame) =>
         {
+            if (frame.Width != width || frame.Height != height)
+                Interlocked.Increment(ref unexpectedSize);
             long received = Stopwatch.GetTimestamp();
             long previous = Interlocked.Exchange(ref lastTick, received);
             if (previous > 0 && received - previous > maxGapTicks)
@@ -94,7 +99,6 @@ public sealed class SimulatedWanStreamingTests(ITestOutputHelper output)
         };
 
         await viewer.StartViewerStreamingAsync(viewerSession, viewerSignaling, [], ct.Token);
-        var quality = targetFps == PreferredFrameRate.Fps60 ? VideoQualityPreset.HighQuality : VideoQualityPreset.Balanced;
         await host.StartHostStreamingAsync(hostSession, hostSignaling, Monitor, resolution, targetFps,
             quality, [], cancellationToken: ct.Token);
         await firstFrame.Task.WaitAsync(TimeSpan.FromSeconds(15), ct.Token);
@@ -135,8 +139,16 @@ public sealed class SimulatedWanStreamingTests(ITestOutputHelper output)
         Interlocked.Exchange(ref capStartedTicks, Stopwatch.GetTimestamp());
         output.WriteLine($"750 kbps cap applied at {DateTimeOffset.UtcNow:O}");
         link.Slow = true;
-        await SampleAsync("constrained", 25);
+        double constrainedFps = await SampleAsync("constrained", 25);
         link.Slow = false;
+        if (quality == VideoQualityPreset.HighQuality)
+        {
+            Assert.Equal(0, Volatile.Read(ref unexpectedSize));
+            Assert.True(constrainedFps >= 2.0, $"1080p under the cap averaged {constrainedFps:F1} decoded FPS.");
+            Assert.True(Stopwatch.GetElapsedTime(Interlocked.Read(ref lastTick)).TotalSeconds < 1.5);
+            Assert.True(link.ShapedDatagrams > 0);
+            return;
+        }
         Assert.True(firstFallbackTicks > capStartedTicks, "Viewer must decode a lower-resolution frame under the cap.");
         Assert.True(Volatile.Read(ref firstFallbackMatchesDesktop), "The first fallback frame must contain the live desktop fixture.");
         TimeSpan fallbackTime = Stopwatch.GetElapsedTime(capStartedTicks, firstFallbackTicks);

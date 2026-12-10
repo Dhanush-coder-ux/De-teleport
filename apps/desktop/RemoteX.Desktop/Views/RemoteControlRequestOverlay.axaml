@@ -7,7 +7,7 @@
              x:DataType="vm:RemoteControlRequestViewModel">
   <Border Background="{DynamicResource OverlayBackdropBrush}">
     <controls:GlassPopover Width="470"
-                           CornerRadius="22"
+                           CornerRadius="10"
                            SurfacePadding="26"
                            HorizontalAlignment="Center"
                            VerticalAlignment="Center">
@@ -19,7 +19,7 @@
           </Border>
           <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center" Spacing="2">
             <TextBlock Classes="section-title" Text="{Binding Title}" />
-            <TextBlock Classes="muted" Text="{Binding Subtitle}" />
+            <TextBlock Classes="muted" Text="{Binding Subtitle}" TextWrapping="Wrap" />
           </StackPanel>
         </Grid>
 

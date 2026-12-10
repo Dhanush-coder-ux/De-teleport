@@ -8,16 +8,18 @@ namespace RemoteX.Domain.Entities;
 /// </summary>
 public sealed record AppSettings
 {
+    public const string DefaultBackendBaseUrl = "https://api.dtele.debuggerstechnologies.com";
+    private const string LegacyBackendBaseUrl = "http://157.180.41.252:8090";
     // General
     public bool LaunchOnStartup { get; init; }
     public bool MinimizeToTray { get; init; } = true;
     public AppThemePreference Theme { get; init; } = AppThemePreference.Light;
     public string Language { get; init; } = "en-US";
 
-    // Display (WAN-optimized defaults: 720p @ 30 FPS Balanced)
-    public PreferredResolution PreferredResolution { get; init; } = PreferredResolution.Hd720p;
+    // Default to 2K (1440p QHD) crisp desktop detail with Quality preset; never collapses resolution unless explicitly lowered.
+    public PreferredResolution PreferredResolution { get; init; } = PreferredResolution.Qhd1440p;
     public PreferredFrameRate PreferredFrameRate { get; init; } = PreferredFrameRate.Fps30;
-    public VideoQualityPreset VideoQualityPreset { get; init; } = VideoQualityPreset.Balanced;
+    public VideoQualityPreset VideoQualityPreset { get; init; } = VideoQualityPreset.HighQuality;
 
     // Security
     public int PairingCodeExpirationMinutes { get; init; } = 5;
@@ -28,7 +30,7 @@ public sealed record AppSettings
 
     // Network & WebRTC (STUN / TURN / LAN / Centralized Backend)
     public SignalingConnectionMode SignalingMode { get; init; } = SignalingConnectionMode.LanDirect;
-    public string BackendBaseUrl { get; init; } = "http://157.180.41.252:8090";
+    public string BackendBaseUrl { get; init; } = DefaultBackendBaseUrl;
     public int LanSignalingPort { get; init; } = 47920;
     public string StunServerUrl { get; init; } = "stun:stun.l.google.com:19302";
     public string TurnServerUrl { get; init; } = string.Empty;
@@ -44,7 +46,7 @@ public sealed record AppSettings
     public int MaxFileTransferSizeMb { get; init; } = 500;
     public bool AllowRemoteAudioSharing { get; init; } = false;
 
-    public int SchemaVersion { get; init; } = 3;
+    public int SchemaVersion { get; init; } = 4;
 
     public static AppSettings CreateDefaults() => new();
 
@@ -53,12 +55,16 @@ public sealed record AppSettings
     /// </summary>
     public AppSettings Sanitize() => this with
     {
+        PreferredResolution = SchemaVersion < 4 && PreferredResolution == PreferredResolution.Fhd1080p
+            ? PreferredResolution.Qhd1440p
+            : PreferredResolution,
+        SchemaVersion = 4,
         Language = string.IsNullOrWhiteSpace(Language) ? "en-US" : Language.Trim(),
         PairingCodeExpirationMinutes = Math.Clamp(PairingCodeExpirationMinutes, 1, 60),
         RequestExpirationSeconds = Math.Clamp(RequestExpirationSeconds, 15, 120),
         RequireExplicitApproval = true, // Mandatory: no unattended access
         MaxSessionHistoryEntries = Math.Clamp(MaxSessionHistoryEntries, 5, 200),
-        BackendBaseUrl = string.IsNullOrWhiteSpace(BackendBaseUrl) ? "http://157.180.41.252:8090" : BackendBaseUrl.Trim().TrimEnd('/'),
+        BackendBaseUrl = NormalizeBackendBaseUrl(BackendBaseUrl),
         LanSignalingPort = Math.Clamp(LanSignalingPort, 1024, 65535),
         StunServerUrl = (StunServerUrl ?? string.Empty).Trim(),
         TurnServerUrl = (TurnServerUrl ?? string.Empty).Trim(),
@@ -66,4 +72,11 @@ public sealed record AppSettings
         MaxClipboardTextKb = Math.Clamp(MaxClipboardTextKb, 16, 2048),
         MaxFileTransferSizeMb = Math.Clamp(MaxFileTransferSizeMb, 1, 4096)
     };
+
+    private static string NormalizeBackendBaseUrl(string? value)
+    {
+        string? normalized = value?.Trim().TrimEnd('/');
+        return string.IsNullOrEmpty(normalized) || normalized == LegacyBackendBaseUrl
+            ? DefaultBackendBaseUrl : normalized;
+    }
 }

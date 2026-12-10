@@ -105,7 +105,7 @@ public sealed partial class ConnectViewModel : ViewModelBase
             }
             else if (args.NewState == ConnectionState.AwaitingApproval)
             {
-                ProgressMessage = "Waiting for explicit approval on the remote device...";
+                ProgressMessage = "Waiting for the remote device...";
             }
         };
     }
@@ -137,6 +137,7 @@ public sealed partial class ConnectViewModel : ViewModelBase
     {
         SyncModeFromSettings();
         ErrorMessage = null;
+        AccessCode = string.Empty;
         if (string.IsNullOrWhiteSpace(parameter))
         {
             return;
@@ -163,7 +164,7 @@ public sealed partial class ConnectViewModel : ViewModelBase
 
         RemoteDeviceId = normalizedId.Value;
 
-        if (IsLanMode && string.IsNullOrWhiteSpace(AccessCode))
+        if (!PairingCode.TryParse(AccessCode, out var pairingCode))
         {
             ErrorMessage = "Enter the 8-character temporary access code from the remote device.";
             return;
@@ -175,7 +176,7 @@ public sealed partial class ConnectViewModel : ViewModelBase
         {
             if (IsCentralizedBackendMode)
             {
-                await ConnectViaCentralizedBackendAsync(normalizedId);
+                await ConnectViaCentralizedBackendAsync(normalizedId, pairingCode);
                 return;
             }
 
@@ -319,7 +320,7 @@ public sealed partial class ConnectViewModel : ViewModelBase
         }
     }
 
-    private async Task ConnectViaCentralizedBackendAsync(DeviceId targetId)
+    private async Task ConnectViaCentralizedBackendAsync(DeviceId targetId, PairingCode pairingCode)
     {
         if (!_backendAuth.IsAuthenticated)
         {
@@ -349,15 +350,15 @@ public sealed partial class ConnectViewModel : ViewModelBase
             }
         }
 
-        ProgressMessage = $"Inviting {targetId.Value} via centralized signaling and awaiting host approval...";
-        _stateService.TransitionTo(ConnectionState.Connecting, $"Inviting {targetId.Value} via backend signaling");
-        _stateService.TransitionTo(ConnectionState.AwaitingApproval, "Awaiting explicit approval from remote host");
+        ProgressMessage = $"Checking the access code with {targetId.Value}...";
+        _stateService.TransitionTo(ConnectionState.Connecting, $"Connecting to {targetId.Value}");
+        _stateService.TransitionTo(ConnectionState.AwaitingApproval, "Waiting for access code verification");
 
         OperationResult<BackendSessionDto> sessionRes = await _backendSessions.CreateSessionAsync(
             _backendDevices.CurrentDevice.Id,
-            hostDeviceId: SelectedBackendDevice?.DeviceCode == targetId.Value ? SelectedBackendDevice.Id : null,
             hostDeviceCode: targetId.Value,
-            cancellationToken: ct);
+            cancellationToken: ct,
+            accessCode: pairingCode.ExposeCompact());
 
         if (sessionRes.IsFailure || sessionRes.Value is null)
         {
@@ -393,7 +394,17 @@ public sealed partial class ConnectViewModel : ViewModelBase
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(60));
             using var reg2 = timeoutCts.Token.Register(() =>
-                decisionTcs.TrySetResult((false, "Session invitation timed out waiting for host response.")));
+                decisionTcs.TrySetResult((false, "The remote device did not respond.")));
+
+            // The host can verify and answer before the HTTP create response reaches this client.
+            var status = await _backendSessions.GetSessionAsync(created.Id, timeoutCts.Token);
+            if (status.Value is { } current)
+            {
+                if (current.SessionStatus is "ACCEPTED" or "NEGOTIATING" or "CONNECTED")
+                    decisionTcs.TrySetResult((true, "Remote Host"));
+                else if (current.SessionStatus is "REJECTED" or "CANCELLED" or "EXPIRED" or "ENDED" or "FAILED")
+                    decisionTcs.TrySetResult((false, current.EndedReason ?? "The remote device declined the connection."));
+            }
 
             var (approved, info) = await decisionTcs.Task;
             if (!approved)
@@ -404,8 +415,8 @@ public sealed partial class ConnectViewModel : ViewModelBase
                 return;
             }
 
-            var idRes = await _identityService.GetOrCreateIdentityAsync(ct);
-            DeviceId localId = idRes.Value?.DeviceId ?? DeviceId.Parse(_backendDevices.CurrentDevice.DeviceCode);
+            AccessCode = string.Empty;
+            DeviceId localId = DeviceId.Parse(_backendDevices.CurrentDevice.DeviceCode);
             ISignalingChannel channel = _backendSignaling.CreateSessionChannel(created.Id);
             var approval = new ConnectionApproval(created.Id, targetId, DateTimeOffset.UtcNow);
             var peerInfo = new RemoteDeviceInfo(targetId, info, "Remote Host", "0.6.0");
@@ -422,7 +433,7 @@ public sealed partial class ConnectViewModel : ViewModelBase
                 isMockSession: false);
 
             _stateService.TransitionTo(ConnectionState.Connected, $"Authenticated centralized session with {targetId}");
-            _toastAction($"Approved by {info}. Starting WebRTC viewer...", false);
+            _toastAction($"Connected to {info}.", false);
             _onViewerStreamingConnected(session, channel);
         }
         catch (OperationCanceledException)

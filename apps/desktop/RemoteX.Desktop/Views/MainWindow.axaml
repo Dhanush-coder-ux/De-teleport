@@ -8,10 +8,10 @@
         x:DataType="vm:MainWindowViewModel"
         Title="De-Tele"
         Icon="avares://RemoteX.Desktop/Assets/detele-icon.ico"
-        Width="1240"
-        Height="800"
-        MinWidth="960"
-        MinHeight="640"
+        Width="1120"
+        Height="680"
+        MinWidth="760"
+        MinHeight="480"
         TransparencyLevelHint="AcrylicBlur, Blur, Transparent"
         Background="{DynamicResource AppBackgroundBrush}"
         WindowStartupLocation="CenterScreen">
@@ -65,7 +65,7 @@
       </Ellipse>
     </Panel>
 
-    <Grid ColumnDefinitions="Auto,*">
+    <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding !ShowSignIn}">
 
       <!-- Floating Translucent macOS Navigation Dock (Hidden during immersive remote session) -->
       <controls:FloatingSidebar Grid.Column="0"
@@ -148,10 +148,10 @@
           <Border Grid.Row="2" Classes="glass-well" CornerRadius="12" Padding="12,9">
             <Grid ColumnDefinitions="Auto,*,Auto">
               <controls:StatusIndicator DotSize="8"
-                                        IndicatorBrush="{Binding ConnectionState, Converter={x:Static conv:ConnectionStateBrushConverter.Foreground}}" />
+                                        IndicatorBrush="{Binding HomeViewModel.DisplayConnectionState, Converter={x:Static conv:ConnectionStateBrushConverter.Foreground}}" />
               <TextBlock Grid.Column="1" Margin="8,0,0,0" FontSize="12.5" FontWeight="Medium"
                          VerticalAlignment="Center"
-                         Text="{Binding ConnectionState}" />
+                         Text="{Binding HomeViewModel.DisplayConnectionState}" />
               <TextBlock Grid.Column="2" FontSize="11" Classes="muted" VerticalAlignment="Center" Text="Host" />
             </Grid>
           </Border>
@@ -198,7 +198,7 @@
         </Panel>
 
         <!-- Active Page Content -->
-        <ContentControl Grid.Row="1" Content="{Binding CurrentPage}" />
+        <ContentControl Grid.Row="1" Content="{Binding DashboardPage}" />
       </Grid>
     </Grid>
 
@@ -233,5 +233,35 @@
     <Panel IsVisible="{Binding ActiveControlRequest, Converter={x:Static ObjectConverters.IsNotNull}}">
       <views:RemoteControlRequestOverlay DataContext="{Binding ActiveControlRequest}" />
     </Panel>
+
+    <controls:FloatingPanel IsVisible="{Binding ShowSignIn}" Width="448" CornerRadius="10"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" SurfacePadding="30">
+      <StackPanel Spacing="16">
+        <StackPanel Spacing="4">
+          <TextBlock Classes="display-title" Text="Sign in to DTele" />
+          <TextBlock Classes="muted" TextWrapping="Wrap"
+                     Text="Sign in to get your device ID and temporary access code." />
+        </StackPanel>
+        <ProgressBar IsVisible="{Binding IsRestoringSignIn}" IsIndeterminate="True" Height="3" />
+        <StackPanel Spacing="6" IsVisible="{Binding !IsRestoringSignIn}">
+          <TextBlock Classes="label" Text="DTele server" />
+          <TextBox Classes="glass-input" Text="{Binding SettingsViewModel.BackendBaseUrl}"
+                   IsEnabled="{Binding !SignInWithDAuthCommand.IsRunning}" />
+        </StackPanel>
+        <TextBlock Classes="muted" Text="{Binding SignInMessage}" TextWrapping="Wrap"
+                   IsVisible="{Binding SignInMessage, Converter={x:Static conv:StringNotEmptyConverter.Instance}}" />
+        <StackPanel Spacing="6" IsVisible="{Binding IsLegacyPasswordRequired}">
+          <TextBlock Classes="label" Text="Existing DTele password" />
+          <TextBox Classes="glass-input" PasswordChar="•" MaxLength="128" Text="{Binding LegacyPassword}" />
+          <Button Classes="primary" Command="{Binding LinkExistingAccountCommand}" Content="Link existing account" />
+        </StackPanel>
+        <Grid ColumnDefinitions="*,12,Auto" IsVisible="{Binding !IsRestoringSignIn}">
+          <Button Classes="primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                  Command="{Binding SignInWithDAuthCommand}" Content="Continue with DAuth" />
+          <Button Grid.Column="2" Classes="glass" Command="{Binding SignInWithDAuthCancelCommand}"
+                  IsVisible="{Binding SignInWithDAuthCommand.IsRunning}" Content="Cancel" />
+        </Grid>
+      </StackPanel>
+    </controls:FloatingPanel>
   </Grid>
 </Window>

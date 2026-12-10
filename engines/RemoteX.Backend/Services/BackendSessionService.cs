@@ -1,4 +1,5 @@
 using RemoteX.Contracts.Services;
+using RemoteX.Core.Errors;
 using RemoteX.Core.Results;
 
 namespace RemoteX.Backend.Services;
@@ -18,13 +19,18 @@ public sealed class BackendSessionService : IBackendSessionService
         Guid viewerDeviceId,
         Guid? hostDeviceId = null,
         string? hostDeviceCode = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? accessCode = null)
     {
+        if (accessCode is not null && _apiClient.BaseAddress.Scheme != Uri.UriSchemeHttps && !_apiClient.BaseAddress.IsLoopback)
+        {
+            return OperationResult<BackendSessionDto>.Failure(ErrorCode.TransportFailure, "Connections with access codes require an HTTPS backend.");
+        }
         string? token = await TryGetDeviceTokenAsync(cancellationToken).ConfigureAwait(false);
         return await _apiClient.SendAsync<BackendSessionDto>(
             HttpMethod.Post,
             "api/v1/sessions",
-            new { viewer_device_id = viewerDeviceId, host_device_id = hostDeviceId, host_device_code = hostDeviceCode },
+            new { viewer_device_id = viewerDeviceId, host_device_id = hostDeviceId, host_device_code = hostDeviceCode, access_code = accessCode },
             bearerToken: token,
             cancellationToken: cancellationToken).ConfigureAwait(false);
     }

@@ -75,7 +75,8 @@ public sealed record BackendIncomingInvite(
     Guid ViewerDeviceId,
     string ViewerDeviceCode,
     string ViewerName,
-    DateTimeOffset ExpiresAtUtc);
+    DateTimeOffset ExpiresAtUtc,
+    string? AccessCode = null);
 
 public sealed record BackendIceServerEntryDto(
     IReadOnlyList<string> Urls,
@@ -134,6 +135,11 @@ public interface IBackendAuthenticationService
 
     event EventHandler<bool>? AuthenticationChanged;
 
+    Task<OperationResult<BackendAuthResponse>> SignInWithDAuthAsync(
+        Action<Uri> openBrowser, CancellationToken cancellationToken = default,
+        Func<string, CancellationToken, Task<string>>? requestLegacyPassword = null);
+    Task<bool> RestoreDAuthSessionAsync(CancellationToken cancellationToken = default);
+
     Task<OperationResult<BackendAuthResponse>> RegisterAsync(
         string email,
         string password,
@@ -179,7 +185,8 @@ public interface IBackendSessionService
         Guid viewerDeviceId,
         Guid? hostDeviceId = null,
         string? hostDeviceCode = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        string? accessCode = null);
 
     Task<OperationResult<IReadOnlyList<BackendSessionDto>>> ListSessionsAsync(CancellationToken cancellationToken = default);
     Task<OperationResult<BackendSessionDto>> GetSessionAsync(Guid sessionId, CancellationToken cancellationToken = default);

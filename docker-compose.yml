@@ -41,7 +41,7 @@ services:
 
   backend:
     build:
-      context: ./backend
+      context: ${DTELE_BACKEND_CONTEXT:-../D-Teleport-Api/D-Tele-Backend}
       dockerfile: Dockerfile
     container_name: remotex-backend
     restart: unless-stopped
@@ -61,6 +61,7 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-jwt-secret-replace-before-staging-or-production-32bytes}
       JWT_ISSUER: ${JWT_ISSUER:-remotex-backend}
       JWT_AUDIENCE: ${JWT_AUDIENCE:-remotex-clients}
+      DAUTH_CLIENT_SECRET: ${DAUTH_CLIENT_SECRET:-}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       WS_ALLOWED_ORIGINS: ${WS_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,app://remotex}
       STUN_SERVER_URLS: ${STUN_SERVER_URLS:-stun:127.0.0.1:3478,stun:stun.l.google.com:19302}

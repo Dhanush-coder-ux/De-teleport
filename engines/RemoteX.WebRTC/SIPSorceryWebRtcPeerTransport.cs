@@ -1197,7 +1197,7 @@ public sealed class SIPSorceryWebRtcPeerTransport : IWebRtcPeerTransport
         }
 
         double elapsed = Stopwatch.GetElapsedTime(_accessUnitStartTicks, now).TotalMilliseconds;
-        if (elapsed < 28 || _accessUnitProgressPackets < 3 || _accessUnitProgressBytes < 2800 ||
+        if (elapsed < 24 || _accessUnitProgressPackets < 2 || _accessUnitProgressBytes < 2200 ||
             !CanSendCongestionNotice(now))
         {
             return null;

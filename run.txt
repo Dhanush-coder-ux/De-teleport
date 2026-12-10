@@ -14,3 +14,8 @@ D:\Remote-Pc\apps\desktop\RemoteX.Desktop\bin\Debug\net10.0\RemoteX.Desktop.exe
 
  $env:DOTNET_ROOT = "C:\Users\Sivarajan\.dotnet"
 S:\DTele\De-teleport\apps\desktop\RemoteX.Desktop\bin\Debug\net10.0\RemoteX.Desktop.exe
+
+
+$env:DOTNET_ROOT = "C:\Users\Sivarajan\.dotnet"
+Set-Location "S:\DTele\De-teleport"
+& "C:\Users\Sivarajan\.dotnet\dotnet.exe" publish apps/desktop/RemoteX.Desktop/RemoteX.Desktop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:UseArtifactsOutput=true -p:ArtifactsPath="D:\DeTele-build" -o "S:\DTele\De-teleport\publish"
